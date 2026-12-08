@@ -1,0 +1,439 @@
+{
+  "model": "thinkingmachines/Inkling-2-Mini",
+  "model_dir": "model",
+  "modes": [
+    "w4a4_w8a8",
+    "w4a16_w8a16"
+  ],
+  "prompts": [
+    "code_fibonacci",
+    "short_math",
+    "json_structured"
+  ],
+  "fixtures": {
+    "code_fibonacci_w4a4_w8a8": {
+      "npz_file": "code_fibonacci_w4a4_w8a8.npz",
+      "npz_sha256": "156903d9fd73377ff52b328a9a301fbd9f5d58319c5852235831299d633dd120",
+      "npz_bytes": 16796608,
+      "prompt_len": 28,
+      "greedy_tokens": [
+        3828,
+        6,
+        82,
+        149878,
+        149911,
+        4123,
+        176907,
+        150131,
+        25,
+        68014,
+        68790,
+        4326,
+        198,
+        1719,
+        172281,
+        7,
+        77,
+        8,
+        25,
+        198,
+        149862,
+        150583,
+        149934,
+        150003,
+        149934,
+        196982,
+        220,
+        17
+      ],
+      "greedy_text": "Here's a concise recursive function:\n\n```python\ndef fib(n):\n    return n if n < 2",
+      "dspark": {
+        "anchor_token_id": 3828,
+        "rnn_gate_variant": "sglang_rnn",
+        "target_next_7": [
+          6,
+          82,
+          149878,
+          149911,
+          4123,
+          176907,
+          150131
+        ],
+        "target_next_7_text": "'s a concise recursive function",
+        "base_tokens_slots_0_to_7": [
+          150525,
+          96436,
+          91736,
+          82452,
+          82452,
+          87407,
+          135041,
+          1719
+        ],
+        "base_next_text": "\u015fa\u015fk\u0131n\u0633\u06a9\u06be\u0633\u0627\u062f\u06c1\u0633\u0627\u062f\u06c1\u06a9\u0645\u067e\u06cc\u0648\u0679\u0631cursivedef",
+        "markov_tokens": [
+          6,
+          82,
+          149878,
+          150744,
+          150887,
+          25,
+          68014
+        ],
+        "markov_next_text": "'s a simple approach:\n\n",
+        "base_exact_matches": 0,
+        "markov_exact_matches": 3,
+        "base_prefix_accepted": 0,
+        "markov_prefix_accepted": 3
+      }
+    },
+    "short_math_w4a4_w8a8": {
+      "npz_file": "short_math_w4a4_w8a8.npz",
+      "npz_sha256": "ac0b8f3dcb946ca07ed609218aca3b0723218970c28bacbeba1a8567ca90a953",
+      "npz_bytes": 17412192,
+      "prompt_len": 29,
+      "greedy_tokens": [
+        89431,
+        200010,
+        200006
+      ],
+      "greedy_text": "391<|end_message|><|content_model_end_sampling|>",
+      "dspark": {
+        "anchor_token_id": 89431,
+        "rnn_gate_variant": "sglang_rnn",
+        "target_next_7": [
+          200010,
+          200006
+        ],
+        "target_next_7_text": "<|end_message|><|content_model_end_sampling|>",
+        "base_tokens_slots_0_to_7": [
+          150525,
+          13,
+          200010,
+          200010,
+          200010,
+          151231,
+          68107,
+          68107
+        ],
+        "base_next_text": ".<|end_message|>",
+        "markov_tokens": [
+          13,
+          200010,
+          200006,
+          200010,
+          200006,
+          200010,
+          200006
+        ],
+        "markov_next_text": ".<|end_message|>",
+        "base_exact_matches": 0,
+        "markov_exact_matches": 0,
+        "base_prefix_accepted": 0,
+        "markov_prefix_accepted": 0
+      }
+    },
+    "json_structured_w4a4_w8a8": {
+      "npz_file": "json_structured_w4a4_w8a8.npz",
+      "npz_sha256": "2685901b57cea21e425902a83ec09b4b275bc6b39ca879540c81e0886320b2f9",
+      "npz_bytes": 26216907,
+      "prompt_len": 44,
+      "greedy_tokens": [
+        196980,
+        375,
+        1,
+        25,
+        220,
+        68120,
+        11,
+        196980,
+        2958,
+        1,
+        25,
+        196980,
+        3967,
+        1,
+        92,
+        200010,
+        200006
+      ],
+      "greedy_text": " \"age\": 30, \"city\": \"Paris\"}<|end_message|><|content_model_end_sampling|>",
+      "dspark": {
+        "anchor_token_id": 196980,
+        "rnn_gate_variant": "sglang_rnn",
+        "target_next_7": [
+          375,
+          1,
+          25,
+          220,
+          68120,
+          11,
+          196980
+        ],
+        "target_next_7_text": "age\": 30, \"",
+        "base_tokens_slots_0_to_7": [
+          150525,
+          375,
+          375,
+          78689,
+          164500,
+          3967,
+          3967,
+          3967
+        ],
+        "base_next_text": "ageage\u043e\u0431\u043e\u0440\u043e\u0442 \u062b\u0644\u0627\u062b\u0648\u0646ParisParisParis",
+        "markov_tokens": [
+          375,
+          1,
+          25,
+          220,
+          68063,
+          11,
+          196980
+        ],
+        "markov_next_text": "age\": 15, \"",
+        "base_exact_matches": 1,
+        "markov_exact_matches": 6,
+        "base_prefix_accepted": 1,
+        "markov_prefix_accepted": 4
+      }
+    },
+    "code_fibonacci_w4a16_w8a16": {
+      "npz_file": "code_fibonacci_w4a16_w8a16.npz",
+      "npz_sha256": "3591c975b97a7e38d96e36384cfc5db5b2ef9147e243c72bc32d0613b43f878c",
+      "npz_bytes": 16704701,
+      "prompt_len": 28,
+      "greedy_tokens": [
+        3828,
+        6,
+        82,
+        149878,
+        149911,
+        4123,
+        176907,
+        150131,
+        25,
+        68014,
+        68790,
+        4326,
+        198,
+        1719,
+        172281,
+        7,
+        77,
+        8,
+        25,
+        198,
+        149862,
+        150583,
+        149934,
+        150003,
+        149934,
+        196982,
+        220,
+        17
+      ],
+      "greedy_text": "Here's a concise recursive function:\n\n```python\ndef fib(n):\n    return n if n < 2",
+      "dspark": {
+        "anchor_token_id": 3828,
+        "rnn_gate_variant": "sglang_rnn",
+        "target_next_7": [
+          6,
+          82,
+          149878,
+          149911,
+          4123,
+          176907,
+          150131
+        ],
+        "target_next_7_text": "'s a concise recursive function",
+        "base_tokens_slots_0_to_7": [
+          150525,
+          96436,
+          82452,
+          82452,
+          82452,
+          87407,
+          87407,
+          4326
+        ],
+        "base_next_text": "\u015fa\u015fk\u0131n\u0633\u0627\u062f\u06c1\u0633\u0627\u062f\u06c1\u0633\u0627\u062f\u06c1\u06a9\u0645\u067e\u06cc\u0648\u0679\u0631\u06a9\u0645\u067e\u06cc\u0648\u0679\u0631python",
+        "markov_tokens": [
+          6,
+          82,
+          149878,
+          150744,
+          150887,
+          25,
+          68014
+        ],
+        "markov_next_text": "'s a simple approach:\n\n",
+        "base_exact_matches": 0,
+        "markov_exact_matches": 3,
+        "base_prefix_accepted": 0,
+        "markov_prefix_accepted": 3
+      }
+    },
+    "short_math_w4a16_w8a16": {
+      "npz_file": "short_math_w4a16_w8a16.npz",
+      "npz_sha256": "37f1c778d1bea38a3a16095da49416a3974cf9b6b4b5850d4f6eafa01c91fde5",
+      "npz_bytes": 17172228,
+      "prompt_len": 29,
+      "greedy_tokens": [
+        89431,
+        200010,
+        200006
+      ],
+      "greedy_text": "391<|end_message|><|content_model_end_sampling|>",
+      "dspark": {
+        "anchor_token_id": 89431,
+        "rnn_gate_variant": "sglang_rnn",
+        "target_next_7": [
+          200010,
+          200006
+        ],
+        "target_next_7_text": "<|end_message|><|content_model_end_sampling|>",
+        "base_tokens_slots_0_to_7": [
+          150525,
+          13,
+          200010,
+          2029,
+          77262,
+          68107,
+          68107,
+          68107
+        ],
+        "base_next_text": ".<|end_message|>",
+        "markov_tokens": [
+          13,
+          200010,
+          200006,
+          200010,
+          200006,
+          200010,
+          200006
+        ],
+        "markov_next_text": ".<|end_message|>",
+        "base_exact_matches": 0,
+        "markov_exact_matches": 0,
+        "base_prefix_accepted": 0,
+        "markov_prefix_accepted": 0
+      }
+    },
+    "json_structured_w4a16_w8a16": {
+      "npz_file": "json_structured_w4a16_w8a16.npz",
+      "npz_sha256": "4024b5cc549075841f49382171c3eaa1b90b20e82c481f2205cbc109358e5aac",
+      "npz_bytes": 26065161,
+      "prompt_len": 44,
+      "greedy_tokens": [
+        196980,
+        375,
+        1,
+        25,
+        220,
+        68120,
+        11,
+        196980,
+        2958,
+        1,
+        25,
+        196980,
+        3967,
+        1,
+        92,
+        200010,
+        200006
+      ],
+      "greedy_text": " \"age\": 30, \"city\": \"Paris\"}<|end_message|><|content_model_end_sampling|>",
+      "dspark": {
+        "anchor_token_id": 196980,
+        "rnn_gate_variant": "sglang_rnn",
+        "target_next_7": [
+          375,
+          1,
+          25,
+          220,
+          68120,
+          11,
+          196980
+        ],
+        "target_next_7_text": "age\": 30, \"",
+        "base_tokens_slots_0_to_7": [
+          150525,
+          375,
+          375,
+          78689,
+          164500,
+          68120,
+          98382,
+          3967
+        ],
+        "base_next_text": "ageage\u043e\u0431\u043e\u0440\u043e\u0442 \u062b\u0644\u0627\u062b\u0648\u064630\u09ab\u09cd\u09b0\u09be\u09a8\u09cdParis",
+        "markov_tokens": [
+          375,
+          1,
+          25,
+          220,
+          68120,
+          11,
+          196980
+        ],
+        "markov_next_text": "age\": 30, \"",
+        "base_exact_matches": 2,
+        "markov_exact_matches": 7,
+        "base_prefix_accepted": 1,
+        "markov_prefix_accepted": 7
+      }
+    }
+  },
+  "prefill_vs_decode_parity": {
+    "prompt_len": 28,
+    "incremental_steps": 3,
+    "standard_blas": {
+      "p47_cos": 0.9965722,
+      "logits_cos": 0.998708,
+      "logits_kl": 2.0622829333005072e-05,
+      "logits_max_abs": 2.570837,
+      "greedy_match": true,
+      "exact_zero_diff_visits": 4
+    },
+    "batch_invariant_cache_proof": {
+      "p47_cos": 1.0,
+      "logits_cos": 1.0,
+      "logits_kl": 0.0,
+      "logits_max_abs": 0.0,
+      "greedy_match": true,
+      "exact_zero_diff_visits": 48
+    }
+  },
+  "w4a4_vs_w4a16_summary": {
+    "code_fibonacci": {
+      "min_cos_all": 0.9828495295567421,
+      "min_cos_p32_p47": 0.9828495295567421,
+      "mean_router_top8_overlap": 0.9458705357142857,
+      "logits_kl": 0.1069802787796132,
+      "greedy_match_rate": 0.8928571428571429
+    },
+    "short_math": {
+      "min_cos_all": 0.9727460857359819,
+      "min_cos_p32_p47": 0.9727460857359819,
+      "mean_router_top8_overlap": 0.943426724137931,
+      "logits_kl": 0.17213416193636968,
+      "greedy_match_rate": 0.8275862068965517
+    },
+    "json_structured": {
+      "min_cos_all": 0.9801680602411876,
+      "min_cos_p32_p47": 0.9801680602411876,
+      "mean_router_top8_overlap": 0.9373224431818182,
+      "logits_kl": 0.13550562727488324,
+      "greedy_match_rate": 0.8636363636363636
+    }
+  },
+  "schema_notes": {
+    "visit_XX_hidden": "[T, 2304] float32 post-visit residual stream for logical visit XX in 00..47 (P0..P47)",
+    "visit_XX_router_idx": "[T, 8] int64 Top-8 routed expert IDs (sorted descending, lowest-ID tie-break)",
+    "visit_XX_router_w": "[T, 8] float32 normalized router weights scaled by route_scale=8.0",
+    "dspark_tap_05_23_41_48": "[T, 2304] float32 target taps entering visits 5, 23, 41 and post-final-norm 48",
+    "logits": "[T, 200058] float32 unpadded active vocabulary logits after softcap=30.0"
+  }
+}

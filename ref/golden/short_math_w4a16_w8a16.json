@@ -1,0 +1,1199 @@
+{
+  "prompt_name": "short_math",
+  "description": "Short deterministic arithmetic & factual token sequence",
+  "quant_mode": "w4a16_w8a16",
+  "prompt_text": "<|message_system|><|content_text|>Thinking effort level: 0<|end_message|><|message_user|><|content_text|>What is 17 * 23? Reply with just the number.<|end_message|><|message_model|><|content_text|>",
+  "prompt_ids": [
+    200002,
+    200004,
+    34182,
+    279,
+    154554,
+    150628,
+    25,
+    220,
+    15,
+    200010,
+    200000,
+    200004,
+    1775,
+    149884,
+    220,
+    68107,
+    196987,
+    220,
+    68169,
+    30,
+    164896,
+    149899,
+    150239,
+    149876,
+    150107,
+    13,
+    200010,
+    200001,
+    200004
+  ],
+  "prompt_len": 29,
+  "greedy_tokens": [
+    89431,
+    200010,
+    200006
+  ],
+  "greedy_text": "391<|end_message|><|content_model_end_sampling|>",
+  "elapsed_seconds": 7.758,
+  "npz_file": "short_math_w4a16_w8a16.npz",
+  "npz_sha256": "37f1c778d1bea38a3a16095da49416a3974cf9b6b4b5850d4f6eafa01c91fde5",
+  "npz_bytes": 17172228,
+  "dspark": {
+    "anchor_token_id": 89431,
+    "rnn_gate_variant": "sglang_rnn",
+    "target_next_7": [
+      200010,
+      200006
+    ],
+    "target_next_7_text": "<|end_message|><|content_model_end_sampling|>",
+    "base_tokens_slots_0_to_7": [
+      150525,
+      13,
+      200010,
+      2029,
+      77262,
+      68107,
+      68107,
+      68107
+    ],
+    "base_next_text": ".<|end_message|>",
+    "markov_tokens": [
+      13,
+      200010,
+      200006,
+      200010,
+      200006,
+      200010,
+      200006
+    ],
+    "markov_next_text": ".<|end_message|>",
+    "base_exact_matches": 0,
+    "markov_exact_matches": 0,
+    "base_prefix_accepted": 0,
+    "markov_prefix_accepted": 0
+  },
+  "tensor_schema": {
+    "prompt_ids": {
+      "shape": [
+        29
+      ],
+      "dtype": "int64"
+    },
+    "greedy_tokens": {
+      "shape": [
+        3
+      ],
+      "dtype": "int64"
+    },
+    "last_hidden_state": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "logits": {
+      "shape": [
+        29,
+        200058
+      ],
+      "dtype": "float32"
+    },
+    "visit_00_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_00_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_00_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_01_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_01_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_01_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_02_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_02_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_02_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_03_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_03_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_03_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_04_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_04_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_04_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_05_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_05_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_05_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_06_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_06_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_06_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_07_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_07_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_07_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_08_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_08_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_08_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_09_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_09_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_09_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_10_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_10_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_10_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_11_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_11_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_11_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_12_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_12_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_12_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_13_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_13_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_13_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_14_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_14_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_14_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_15_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_15_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_15_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_16_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_16_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_16_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_17_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_17_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_17_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_18_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_18_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_18_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_19_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_19_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_19_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_20_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_20_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_20_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_21_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_21_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_21_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_22_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_22_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_22_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_23_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_23_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_23_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_24_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_24_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_24_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_25_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_25_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_25_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_26_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_26_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_26_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_27_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_27_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_27_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_28_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_28_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_28_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_29_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_29_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_29_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_30_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_30_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_30_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_31_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_31_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_31_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_32_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_32_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_32_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_33_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_33_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_33_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_34_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_34_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_34_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_35_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_35_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_35_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_36_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_36_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_36_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_37_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_37_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_37_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_38_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_38_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_38_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_39_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_39_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_39_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_40_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_40_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_40_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_41_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_41_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_41_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_42_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_42_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_42_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_43_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_43_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_43_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_44_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_44_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_44_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_45_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_45_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_45_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_46_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_46_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_46_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "visit_47_hidden": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "visit_47_router_idx": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "int64"
+    },
+    "visit_47_router_w": {
+      "shape": [
+        29,
+        8
+      ],
+      "dtype": "float32"
+    },
+    "dspark_tap_05": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "dspark_tap_23": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "dspark_tap_41": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "dspark_tap_48": {
+      "shape": [
+        29,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "decode_step_top64_idx": {
+      "shape": [
+        3,
+        64
+      ],
+      "dtype": "int64"
+    },
+    "decode_step_top64_val": {
+      "shape": [
+        3,
+        64
+      ],
+      "dtype": "float32"
+    },
+    "decode_step_0_logits": {
+      "shape": [
+        200058
+      ],
+      "dtype": "float32"
+    },
+    "dspark_draft_hidden": {
+      "shape": [
+        8,
+        2304
+      ],
+      "dtype": "float32"
+    },
+    "dspark_base_tokens": {
+      "shape": [
+        8
+      ],
+      "dtype": "int64"
+    },
+    "dspark_markov_tokens": {
+      "shape": [
+        7
+      ],
+      "dtype": "int64"
+    },
+    "dspark_markov_top64_idx": {
+      "shape": [
+        7,
+        64
+      ],
+      "dtype": "int64"
+    },
+    "dspark_markov_top64_val": {
+      "shape": [
+        7,
+        64
+      ],
+      "dtype": "float32"
+    }
+  }
+}

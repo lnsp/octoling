@@ -1,0 +1,1079 @@
+{
+  "code_fibonacci": {
+    "profile": "exact",
+    "num_visits": 48,
+    "min_cos_all": 0.9828495295567421,
+    "min_cos_p32_p47": 0.9828495295567421,
+    "mean_cos_p32_p47": 0.9888388311570211,
+    "mean_router_top8_overlap": 0.9458705357142857,
+    "min_router_top8_overlap": 0.9017857142857143,
+    "logits_cos": 0.9955490096589484,
+    "logits_kl": 0.1069802787796132,
+    "logits_max_abs": 9.304874897003174,
+    "greedy_match_rate": 0.8928571428571429,
+    "has_nan_or_inf": false,
+    "vocab_pad_safe": true,
+    "passed": false,
+    "failures": [
+      "P32-P47 min cosine 0.982850 < gate 0.9995",
+      "Mean Router Top-8 overlap 0.945871 < gate 0.995",
+      "Logits D_KL 1.069803e-01 > gate 1.000000e-04"
+    ],
+    "per_visit": [
+      {
+        "visit": 0,
+        "cos": 0.9986951,
+        "rel_l2": 0.052606,
+        "max_abs": 0.90625,
+        "router_top8_overlap": 1.0
+      },
+      {
+        "visit": 1,
+        "cos": 0.9988057,
+        "rel_l2": 0.0495554,
+        "max_abs": 1.09375,
+        "router_top8_overlap": 0.977679
+      },
+      {
+        "visit": 2,
+        "cos": 0.9990629,
+        "rel_l2": 0.0439833,
+        "max_abs": 2.0,
+        "router_top8_overlap": 0.959821
+      },
+      {
+        "visit": 3,
+        "cos": 0.9990733,
+        "rel_l2": 0.0434396,
+        "max_abs": 3.5,
+        "router_top8_overlap": 0.964286
+      },
+      {
+        "visit": 4,
+        "cos": 0.9989318,
+        "rel_l2": 0.0466217,
+        "max_abs": 5.5,
+        "router_top8_overlap": 0.977679
+      },
+      {
+        "visit": 5,
+        "cos": 0.9991266,
+        "rel_l2": 0.0421352,
+        "max_abs": 7.0,
+        "router_top8_overlap": 0.977679
+      },
+      {
+        "visit": 6,
+        "cos": 0.9988968,
+        "rel_l2": 0.0469928,
+        "max_abs": 0.75,
+        "router_top8_overlap": 0.982143
+      },
+      {
+        "visit": 7,
+        "cos": 0.9983327,
+        "rel_l2": 0.057783,
+        "max_abs": 1.125,
+        "router_top8_overlap": 0.964286
+      },
+      {
+        "visit": 8,
+        "cos": 0.9980669,
+        "rel_l2": 0.0625045,
+        "max_abs": 1.625,
+        "router_top8_overlap": 0.964286
+      },
+      {
+        "visit": 9,
+        "cos": 0.997683,
+        "rel_l2": 0.0686326,
+        "max_abs": 2.5,
+        "router_top8_overlap": 0.950893
+      },
+      {
+        "visit": 10,
+        "cos": 0.9975199,
+        "rel_l2": 0.0713259,
+        "max_abs": 4.0,
+        "router_top8_overlap": 0.950893
+      },
+      {
+        "visit": 11,
+        "cos": 0.9969233,
+        "rel_l2": 0.0793818,
+        "max_abs": 6.0,
+        "router_top8_overlap": 0.950893
+      },
+      {
+        "visit": 12,
+        "cos": 0.9939289,
+        "rel_l2": 0.1101365,
+        "max_abs": 0.59375,
+        "router_top8_overlap": 0.986607
+      },
+      {
+        "visit": 13,
+        "cos": 0.9918022,
+        "rel_l2": 0.1280029,
+        "max_abs": 0.90625,
+        "router_top8_overlap": 0.946429
+      },
+      {
+        "visit": 14,
+        "cos": 0.9915793,
+        "rel_l2": 0.1298248,
+        "max_abs": 1.25,
+        "router_top8_overlap": 0.959821
+      },
+      {
+        "visit": 15,
+        "cos": 0.9913904,
+        "rel_l2": 0.1314978,
+        "max_abs": 2.125,
+        "router_top8_overlap": 0.933036
+      },
+      {
+        "visit": 16,
+        "cos": 0.9960962,
+        "rel_l2": 0.0891237,
+        "max_abs": 3.25,
+        "router_top8_overlap": 0.955357
+      },
+      {
+        "visit": 17,
+        "cos": 0.9979525,
+        "rel_l2": 0.0641197,
+        "max_abs": 13.5,
+        "router_top8_overlap": 0.973214
+      },
+      {
+        "visit": 18,
+        "cos": 0.9977416,
+        "rel_l2": 0.0672135,
+        "max_abs": 4.375,
+        "router_top8_overlap": 0.96875
+      },
+      {
+        "visit": 19,
+        "cos": 0.9974578,
+        "rel_l2": 0.0713445,
+        "max_abs": 5.25,
+        "router_top8_overlap": 0.928571
+      },
+      {
+        "visit": 20,
+        "cos": 0.9971881,
+        "rel_l2": 0.0752334,
+        "max_abs": 5.25,
+        "router_top8_overlap": 0.950893
+      },
+      {
+        "visit": 21,
+        "cos": 0.9963702,
+        "rel_l2": 0.0854709,
+        "max_abs": 6.5,
+        "router_top8_overlap": 0.928571
+      },
+      {
+        "visit": 22,
+        "cos": 0.9954348,
+        "rel_l2": 0.09577,
+        "max_abs": 9.5,
+        "router_top8_overlap": 0.9375
+      },
+      {
+        "visit": 23,
+        "cos": 0.994647,
+        "rel_l2": 0.1042446,
+        "max_abs": 10.0,
+        "router_top8_overlap": 0.950893
+      },
+      {
+        "visit": 24,
+        "cos": 0.9853967,
+        "rel_l2": 0.1707754,
+        "max_abs": 1.5,
+        "router_top8_overlap": 0.950893
+      },
+      {
+        "visit": 25,
+        "cos": 0.9840927,
+        "rel_l2": 0.1781382,
+        "max_abs": 2.375,
+        "router_top8_overlap": 0.946429
+      },
+      {
+        "visit": 26,
+        "cos": 0.9850073,
+        "rel_l2": 0.1732388,
+        "max_abs": 3.03125,
+        "router_top8_overlap": 0.924107
+      },
+      {
+        "visit": 27,
+        "cos": 0.9857009,
+        "rel_l2": 0.1692091,
+        "max_abs": 3.625,
+        "router_top8_overlap": 0.928571
+      },
+      {
+        "visit": 28,
+        "cos": 0.9909681,
+        "rel_l2": 0.1348196,
+        "max_abs": 4.3125,
+        "router_top8_overlap": 0.9375
+      },
+      {
+        "visit": 29,
+        "cos": 0.9956875,
+        "rel_l2": 0.0933772,
+        "max_abs": 10.0,
+        "router_top8_overlap": 0.96875
+      },
+      {
+        "visit": 30,
+        "cos": 0.9966651,
+        "rel_l2": 0.0817037,
+        "max_abs": 4.5,
+        "router_top8_overlap": 0.915179
+      },
+      {
+        "visit": 31,
+        "cos": 0.996682,
+        "rel_l2": 0.0816343,
+        "max_abs": 4.0,
+        "router_top8_overlap": 0.90625
+      },
+      {
+        "visit": 32,
+        "cos": 0.9968656,
+        "rel_l2": 0.0794305,
+        "max_abs": 4.5625,
+        "router_top8_overlap": 0.933036
+      },
+      {
+        "visit": 33,
+        "cos": 0.9966413,
+        "rel_l2": 0.0822136,
+        "max_abs": 7.75,
+        "router_top8_overlap": 0.910714
+      },
+      {
+        "visit": 34,
+        "cos": 0.9958302,
+        "rel_l2": 0.0921105,
+        "max_abs": 9.25,
+        "router_top8_overlap": 0.9375
+      },
+      {
+        "visit": 35,
+        "cos": 0.9936489,
+        "rel_l2": 0.1136396,
+        "max_abs": 14.0,
+        "router_top8_overlap": 0.924107
+      },
+      {
+        "visit": 36,
+        "cos": 0.9855133,
+        "rel_l2": 0.1701505,
+        "max_abs": 0.837891,
+        "router_top8_overlap": 0.928571
+      },
+      {
+        "visit": 37,
+        "cos": 0.9828495,
+        "rel_l2": 0.1851695,
+        "max_abs": 2.460938,
+        "router_top8_overlap": 0.933036
+      },
+      {
+        "visit": 38,
+        "cos": 0.9855292,
+        "rel_l2": 0.1701764,
+        "max_abs": 2.566406,
+        "router_top8_overlap": 0.901786
+      },
+      {
+        "visit": 39,
+        "cos": 0.9875194,
+        "rel_l2": 0.158491,
+        "max_abs": 4.15625,
+        "router_top8_overlap": 0.933036
+      },
+      {
+        "visit": 40,
+        "cos": 0.9885501,
+        "rel_l2": 0.1519178,
+        "max_abs": 6.75,
+        "router_top8_overlap": 0.933036
+      },
+      {
+        "visit": 41,
+        "cos": 0.9876255,
+        "rel_l2": 0.1592176,
+        "max_abs": 22.0,
+        "router_top8_overlap": 0.946429
+      },
+      {
+        "visit": 42,
+        "cos": 0.9877491,
+        "rel_l2": 0.1560576,
+        "max_abs": 1.390625,
+        "router_top8_overlap": 0.964286
+      },
+      {
+        "visit": 43,
+        "cos": 0.988134,
+        "rel_l2": 0.1537527,
+        "max_abs": 1.40625,
+        "router_top8_overlap": 0.933036
+      },
+      {
+        "visit": 44,
+        "cos": 0.9871898,
+        "rel_l2": 0.1595608,
+        "max_abs": 3.0,
+        "router_top8_overlap": 0.9375
+      },
+      {
+        "visit": 45,
+        "cos": 0.9848698,
+        "rel_l2": 0.1734812,
+        "max_abs": 3.671875,
+        "router_top8_overlap": 0.915179
+      },
+      {
+        "visit": 46,
+        "cos": 0.9870547,
+        "rel_l2": 0.1605424,
+        "max_abs": 11.75,
+        "router_top8_overlap": 0.9375
+      },
+      {
+        "visit": 47,
+        "cos": 0.9858508,
+        "rel_l2": 0.1678383,
+        "max_abs": 18.75,
+        "router_top8_overlap": 0.915179
+      }
+    ]
+  },
+  "short_math": {
+    "profile": "exact",
+    "num_visits": 48,
+    "min_cos_all": 0.9727460857359819,
+    "min_cos_p32_p47": 0.9727460857359819,
+    "mean_cos_p32_p47": 0.9860617701698083,
+    "mean_router_top8_overlap": 0.943426724137931,
+    "min_router_top8_overlap": 0.8879310344827587,
+    "logits_cos": 0.9921519831132922,
+    "logits_kl": 0.17213416193636968,
+    "logits_max_abs": 10.451689004898071,
+    "greedy_match_rate": 0.8275862068965517,
+    "has_nan_or_inf": false,
+    "vocab_pad_safe": true,
+    "passed": false,
+    "failures": [
+      "P32-P47 min cosine 0.972746 < gate 0.9995",
+      "Mean Router Top-8 overlap 0.943427 < gate 0.995",
+      "Logits D_KL 1.721342e-01 > gate 1.000000e-04"
+    ],
+    "per_visit": [
+      {
+        "visit": 0,
+        "cos": 0.998774,
+        "rel_l2": 0.0509653,
+        "max_abs": 0.90625,
+        "router_top8_overlap": 1.0
+      },
+      {
+        "visit": 1,
+        "cos": 0.9989248,
+        "rel_l2": 0.0471577,
+        "max_abs": 1.09375,
+        "router_top8_overlap": 0.991379
+      },
+      {
+        "visit": 2,
+        "cos": 0.9991068,
+        "rel_l2": 0.0430613,
+        "max_abs": 2.25,
+        "router_top8_overlap": 0.969828
+      },
+      {
+        "visit": 3,
+        "cos": 0.9989996,
+        "rel_l2": 0.0454827,
+        "max_abs": 4.0,
+        "router_top8_overlap": 0.956897
+      },
+      {
+        "visit": 4,
+        "cos": 0.9988851,
+        "rel_l2": 0.0479855,
+        "max_abs": 5.5,
+        "router_top8_overlap": 0.987069
+      },
+      {
+        "visit": 5,
+        "cos": 0.9989526,
+        "rel_l2": 0.0462051,
+        "max_abs": 7.0,
+        "router_top8_overlap": 0.961207
+      },
+      {
+        "visit": 6,
+        "cos": 0.9987506,
+        "rel_l2": 0.0499781,
+        "max_abs": 0.75,
+        "router_top8_overlap": 0.974138
+      },
+      {
+        "visit": 7,
+        "cos": 0.9980411,
+        "rel_l2": 0.0628038,
+        "max_abs": 1.25,
+        "router_top8_overlap": 0.952586
+      },
+      {
+        "visit": 8,
+        "cos": 0.9976963,
+        "rel_l2": 0.0681894,
+        "max_abs": 1.625,
+        "router_top8_overlap": 0.956897
+      },
+      {
+        "visit": 9,
+        "cos": 0.9974213,
+        "rel_l2": 0.0726671,
+        "max_abs": 2.5,
+        "router_top8_overlap": 0.956897
+      },
+      {
+        "visit": 10,
+        "cos": 0.9974902,
+        "rel_l2": 0.0719226,
+        "max_abs": 4.0,
+        "router_top8_overlap": 0.961207
+      },
+      {
+        "visit": 11,
+        "cos": 0.9970259,
+        "rel_l2": 0.0783278,
+        "max_abs": 6.0,
+        "router_top8_overlap": 0.952586
+      },
+      {
+        "visit": 12,
+        "cos": 0.9930013,
+        "rel_l2": 0.1189737,
+        "max_abs": 0.59375,
+        "router_top8_overlap": 0.965517
+      },
+      {
+        "visit": 13,
+        "cos": 0.9919963,
+        "rel_l2": 0.1265327,
+        "max_abs": 0.90625,
+        "router_top8_overlap": 0.948276
+      },
+      {
+        "visit": 14,
+        "cos": 0.9906105,
+        "rel_l2": 0.1373241,
+        "max_abs": 1.40625,
+        "router_top8_overlap": 0.931034
+      },
+      {
+        "visit": 15,
+        "cos": 0.9913241,
+        "rel_l2": 0.1318816,
+        "max_abs": 2.375,
+        "router_top8_overlap": 0.948276
+      },
+      {
+        "visit": 16,
+        "cos": 0.9960574,
+        "rel_l2": 0.0892704,
+        "max_abs": 4.125,
+        "router_top8_overlap": 0.956897
+      },
+      {
+        "visit": 17,
+        "cos": 0.9978101,
+        "rel_l2": 0.0661574,
+        "max_abs": 13.5,
+        "router_top8_overlap": 0.948276
+      },
+      {
+        "visit": 18,
+        "cos": 0.9971862,
+        "rel_l2": 0.0751547,
+        "max_abs": 4.625,
+        "router_top8_overlap": 0.935345
+      },
+      {
+        "visit": 19,
+        "cos": 0.9972607,
+        "rel_l2": 0.0739967,
+        "max_abs": 5.75,
+        "router_top8_overlap": 0.935345
+      },
+      {
+        "visit": 20,
+        "cos": 0.996814,
+        "rel_l2": 0.0801231,
+        "max_abs": 5.75,
+        "router_top8_overlap": 0.935345
+      },
+      {
+        "visit": 21,
+        "cos": 0.9963403,
+        "rel_l2": 0.0859209,
+        "max_abs": 7.0,
+        "router_top8_overlap": 0.956897
+      },
+      {
+        "visit": 22,
+        "cos": 0.9956524,
+        "rel_l2": 0.0934029,
+        "max_abs": 10.5,
+        "router_top8_overlap": 0.956897
+      },
+      {
+        "visit": 23,
+        "cos": 0.9948974,
+        "rel_l2": 0.1017565,
+        "max_abs": 9.5,
+        "router_top8_overlap": 0.948276
+      },
+      {
+        "visit": 24,
+        "cos": 0.9861046,
+        "rel_l2": 0.167383,
+        "max_abs": 0.769531,
+        "router_top8_overlap": 0.939655
+      },
+      {
+        "visit": 25,
+        "cos": 0.9870918,
+        "rel_l2": 0.1608959,
+        "max_abs": 1.375,
+        "router_top8_overlap": 0.974138
+      },
+      {
+        "visit": 26,
+        "cos": 0.986686,
+        "rel_l2": 0.1634721,
+        "max_abs": 1.9375,
+        "router_top8_overlap": 0.913793
+      },
+      {
+        "visit": 27,
+        "cos": 0.9880703,
+        "rel_l2": 0.1547577,
+        "max_abs": 2.625,
+        "router_top8_overlap": 0.935345
+      },
+      {
+        "visit": 28,
+        "cos": 0.9924718,
+        "rel_l2": 0.1230267,
+        "max_abs": 3.5,
+        "router_top8_overlap": 0.926724
+      },
+      {
+        "visit": 29,
+        "cos": 0.9962704,
+        "rel_l2": 0.0866219,
+        "max_abs": 11.0,
+        "router_top8_overlap": 0.969828
+      },
+      {
+        "visit": 30,
+        "cos": 0.996856,
+        "rel_l2": 0.0797082,
+        "max_abs": 4.5,
+        "router_top8_overlap": 0.909483
+      },
+      {
+        "visit": 31,
+        "cos": 0.9967896,
+        "rel_l2": 0.0805452,
+        "max_abs": 4.25,
+        "router_top8_overlap": 0.918103
+      },
+      {
+        "visit": 32,
+        "cos": 0.9969045,
+        "rel_l2": 0.0792139,
+        "max_abs": 6.75,
+        "router_top8_overlap": 0.939655
+      },
+      {
+        "visit": 33,
+        "cos": 0.9967558,
+        "rel_l2": 0.0811155,
+        "max_abs": 6.5,
+        "router_top8_overlap": 0.926724
+      },
+      {
+        "visit": 34,
+        "cos": 0.9960178,
+        "rel_l2": 0.0900558,
+        "max_abs": 7.5,
+        "router_top8_overlap": 0.939655
+      },
+      {
+        "visit": 35,
+        "cos": 0.9943081,
+        "rel_l2": 0.107353,
+        "max_abs": 12.5,
+        "router_top8_overlap": 0.939655
+      },
+      {
+        "visit": 36,
+        "cos": 0.9843612,
+        "rel_l2": 0.176741,
+        "max_abs": 0.96875,
+        "router_top8_overlap": 0.926724
+      },
+      {
+        "visit": 37,
+        "cos": 0.9833402,
+        "rel_l2": 0.182459,
+        "max_abs": 2.742188,
+        "router_top8_overlap": 0.935345
+      },
+      {
+        "visit": 38,
+        "cos": 0.9861957,
+        "rel_l2": 0.1665178,
+        "max_abs": 3.160156,
+        "router_top8_overlap": 0.922414
+      },
+      {
+        "visit": 39,
+        "cos": 0.9867408,
+        "rel_l2": 0.1633326,
+        "max_abs": 5.0,
+        "router_top8_overlap": 0.922414
+      },
+      {
+        "visit": 40,
+        "cos": 0.9873682,
+        "rel_l2": 0.1602812,
+        "max_abs": 6.75,
+        "router_top8_overlap": 0.926724
+      },
+      {
+        "visit": 41,
+        "cos": 0.9837979,
+        "rel_l2": 0.1825069,
+        "max_abs": 22.0,
+        "router_top8_overlap": 0.918103
+      },
+      {
+        "visit": 42,
+        "cos": 0.9857817,
+        "rel_l2": 0.1683715,
+        "max_abs": 1.324219,
+        "router_top8_overlap": 0.952586
+      },
+      {
+        "visit": 43,
+        "cos": 0.9840319,
+        "rel_l2": 0.1785563,
+        "max_abs": 2.003906,
+        "router_top8_overlap": 0.918103
+      },
+      {
+        "visit": 44,
+        "cos": 0.9828114,
+        "rel_l2": 0.185459,
+        "max_abs": 4.125,
+        "router_top8_overlap": 0.926724
+      },
+      {
+        "visit": 45,
+        "cos": 0.9817454,
+        "rel_l2": 0.1925245,
+        "max_abs": 6.296875,
+        "router_top8_overlap": 0.909483
+      },
+      {
+        "visit": 46,
+        "cos": 0.9727461,
+        "rel_l2": 0.231997,
+        "max_abs": 23.0,
+        "router_top8_overlap": 0.918103
+      },
+      {
+        "visit": 47,
+        "cos": 0.9740817,
+        "rel_l2": 0.2265269,
+        "max_abs": 24.875,
+        "router_top8_overlap": 0.887931
+      }
+    ]
+  },
+  "json_structured": {
+    "profile": "exact",
+    "num_visits": 48,
+    "min_cos_all": 0.9801680602411876,
+    "min_cos_p32_p47": 0.9801680602411876,
+    "mean_cos_p32_p47": 0.9856175585153446,
+    "mean_router_top8_overlap": 0.9373224431818182,
+    "min_router_top8_overlap": 0.8721590909090909,
+    "logits_cos": 0.9921340272005569,
+    "logits_kl": 0.13550562727488324,
+    "logits_max_abs": 15.49435269832611,
+    "greedy_match_rate": 0.8636363636363636,
+    "has_nan_or_inf": false,
+    "vocab_pad_safe": true,
+    "passed": false,
+    "failures": [
+      "P32-P47 min cosine 0.980168 < gate 0.9995",
+      "Mean Router Top-8 overlap 0.937322 < gate 0.995",
+      "Logits D_KL 1.355056e-01 > gate 1.000000e-04"
+    ],
+    "per_visit": [
+      {
+        "visit": 0,
+        "cos": 0.9988774,
+        "rel_l2": 0.0485627,
+        "max_abs": 0.90625,
+        "router_top8_overlap": 1.0
+      },
+      {
+        "visit": 1,
+        "cos": 0.9989098,
+        "rel_l2": 0.0473664,
+        "max_abs": 1.625,
+        "router_top8_overlap": 0.982955
+      },
+      {
+        "visit": 2,
+        "cos": 0.9991966,
+        "rel_l2": 0.0407661,
+        "max_abs": 2.0,
+        "router_top8_overlap": 0.96875
+      },
+      {
+        "visit": 3,
+        "cos": 0.9991441,
+        "rel_l2": 0.0419225,
+        "max_abs": 3.5,
+        "router_top8_overlap": 0.971591
+      },
+      {
+        "visit": 4,
+        "cos": 0.9990399,
+        "rel_l2": 0.0443035,
+        "max_abs": 5.0,
+        "router_top8_overlap": 0.977273
+      },
+      {
+        "visit": 5,
+        "cos": 0.9991042,
+        "rel_l2": 0.0427652,
+        "max_abs": 6.0,
+        "router_top8_overlap": 0.96875
+      },
+      {
+        "visit": 6,
+        "cos": 0.9986779,
+        "rel_l2": 0.0516578,
+        "max_abs": 1.0,
+        "router_top8_overlap": 0.980114
+      },
+      {
+        "visit": 7,
+        "cos": 0.997978,
+        "rel_l2": 0.0640967,
+        "max_abs": 1.5,
+        "router_top8_overlap": 0.963068
+      },
+      {
+        "visit": 8,
+        "cos": 0.9973169,
+        "rel_l2": 0.0738104,
+        "max_abs": 2.75,
+        "router_top8_overlap": 0.954545
+      },
+      {
+        "visit": 9,
+        "cos": 0.996833,
+        "rel_l2": 0.0806624,
+        "max_abs": 5.0,
+        "router_top8_overlap": 0.957386
+      },
+      {
+        "visit": 10,
+        "cos": 0.9967444,
+        "rel_l2": 0.0820688,
+        "max_abs": 6.5,
+        "router_top8_overlap": 0.951705
+      },
+      {
+        "visit": 11,
+        "cos": 0.9959696,
+        "rel_l2": 0.0907424,
+        "max_abs": 14.0,
+        "router_top8_overlap": 0.948864
+      },
+      {
+        "visit": 12,
+        "cos": 0.9918778,
+        "rel_l2": 0.1277599,
+        "max_abs": 0.625,
+        "router_top8_overlap": 0.960227
+      },
+      {
+        "visit": 13,
+        "cos": 0.9906261,
+        "rel_l2": 0.1369977,
+        "max_abs": 0.90625,
+        "router_top8_overlap": 0.960227
+      },
+      {
+        "visit": 14,
+        "cos": 0.9895712,
+        "rel_l2": 0.1446657,
+        "max_abs": 1.375,
+        "router_top8_overlap": 0.928977
+      },
+      {
+        "visit": 15,
+        "cos": 0.9889875,
+        "rel_l2": 0.1488082,
+        "max_abs": 2.3125,
+        "router_top8_overlap": 0.911932
+      },
+      {
+        "visit": 16,
+        "cos": 0.9947685,
+        "rel_l2": 0.1028932,
+        "max_abs": 3.25,
+        "router_top8_overlap": 0.963068
+      },
+      {
+        "visit": 17,
+        "cos": 0.9975209,
+        "rel_l2": 0.0706128,
+        "max_abs": 13.5,
+        "router_top8_overlap": 0.963068
+      },
+      {
+        "visit": 18,
+        "cos": 0.9968289,
+        "rel_l2": 0.0800818,
+        "max_abs": 4.75,
+        "router_top8_overlap": 0.940341
+      },
+      {
+        "visit": 19,
+        "cos": 0.9967191,
+        "rel_l2": 0.0814821,
+        "max_abs": 5.25,
+        "router_top8_overlap": 0.943182
+      },
+      {
+        "visit": 20,
+        "cos": 0.9961136,
+        "rel_l2": 0.0887258,
+        "max_abs": 5.25,
+        "router_top8_overlap": 0.931818
+      },
+      {
+        "visit": 21,
+        "cos": 0.9955231,
+        "rel_l2": 0.0952107,
+        "max_abs": 6.5,
+        "router_top8_overlap": 0.948864
+      },
+      {
+        "visit": 22,
+        "cos": 0.9946012,
+        "rel_l2": 0.1046361,
+        "max_abs": 9.5,
+        "router_top8_overlap": 0.943182
+      },
+      {
+        "visit": 23,
+        "cos": 0.9933025,
+        "rel_l2": 0.1167741,
+        "max_abs": 10.0,
+        "router_top8_overlap": 0.934659
+      },
+      {
+        "visit": 24,
+        "cos": 0.9839154,
+        "rel_l2": 0.1795459,
+        "max_abs": 0.921875,
+        "router_top8_overlap": 0.914773
+      },
+      {
+        "visit": 25,
+        "cos": 0.9828113,
+        "rel_l2": 0.1854559,
+        "max_abs": 2.25,
+        "router_top8_overlap": 0.931818
+      },
+      {
+        "visit": 26,
+        "cos": 0.984194,
+        "rel_l2": 0.1778666,
+        "max_abs": 2.5,
+        "router_top8_overlap": 0.926136
+      },
+      {
+        "visit": 27,
+        "cos": 0.9866744,
+        "rel_l2": 0.163317,
+        "max_abs": 3.375,
+        "router_top8_overlap": 0.931818
+      },
+      {
+        "visit": 28,
+        "cos": 0.9918593,
+        "rel_l2": 0.1278491,
+        "max_abs": 3.75,
+        "router_top8_overlap": 0.943182
+      },
+      {
+        "visit": 29,
+        "cos": 0.995994,
+        "rel_l2": 0.0895249,
+        "max_abs": 17.0,
+        "router_top8_overlap": 0.974432
+      },
+      {
+        "visit": 30,
+        "cos": 0.9968039,
+        "rel_l2": 0.0804782,
+        "max_abs": 5.6875,
+        "router_top8_overlap": 0.917614
+      },
+      {
+        "visit": 31,
+        "cos": 0.9962459,
+        "rel_l2": 0.0872372,
+        "max_abs": 6.875,
+        "router_top8_overlap": 0.892045
+      },
+      {
+        "visit": 32,
+        "cos": 0.9959214,
+        "rel_l2": 0.0908463,
+        "max_abs": 8.5,
+        "router_top8_overlap": 0.917614
+      },
+      {
+        "visit": 33,
+        "cos": 0.9952531,
+        "rel_l2": 0.0977714,
+        "max_abs": 7.5,
+        "router_top8_overlap": 0.926136
+      },
+      {
+        "visit": 34,
+        "cos": 0.9932472,
+        "rel_l2": 0.1169639,
+        "max_abs": 11.0,
+        "router_top8_overlap": 0.917614
+      },
+      {
+        "visit": 35,
+        "cos": 0.9892333,
+        "rel_l2": 0.1476509,
+        "max_abs": 16.75,
+        "router_top8_overlap": 0.903409
+      },
+      {
+        "visit": 36,
+        "cos": 0.9820325,
+        "rel_l2": 0.1899251,
+        "max_abs": 1.15625,
+        "router_top8_overlap": 0.900568
+      },
+      {
+        "visit": 37,
+        "cos": 0.9801681,
+        "rel_l2": 0.2001478,
+        "max_abs": 2.875,
+        "router_top8_overlap": 0.911932
+      },
+      {
+        "visit": 38,
+        "cos": 0.9828401,
+        "rel_l2": 0.1868378,
+        "max_abs": 3.375,
+        "router_top8_overlap": 0.889205
+      },
+      {
+        "visit": 39,
+        "cos": 0.9848529,
+        "rel_l2": 0.1758417,
+        "max_abs": 10.453125,
+        "router_top8_overlap": 0.923295
+      },
+      {
+        "visit": 40,
+        "cos": 0.9828133,
+        "rel_l2": 0.1882143,
+        "max_abs": 15.75,
+        "router_top8_overlap": 0.917614
+      },
+      {
+        "visit": 41,
+        "cos": 0.9804064,
+        "rel_l2": 0.2018712,
+        "max_abs": 39.75,
+        "router_top8_overlap": 0.909091
+      },
+      {
+        "visit": 42,
+        "cos": 0.9842016,
+        "rel_l2": 0.1778329,
+        "max_abs": 2.625,
+        "router_top8_overlap": 0.9375
+      },
+      {
+        "visit": 43,
+        "cos": 0.9847893,
+        "rel_l2": 0.174057,
+        "max_abs": 3.265625,
+        "router_top8_overlap": 0.903409
+      },
+      {
+        "visit": 44,
+        "cos": 0.9865002,
+        "rel_l2": 0.1638424,
+        "max_abs": 3.75,
+        "router_top8_overlap": 0.920455
+      },
+      {
+        "visit": 45,
+        "cos": 0.983717,
+        "rel_l2": 0.180394,
+        "max_abs": 5.625,
+        "router_top8_overlap": 0.920455
+      },
+      {
+        "visit": 46,
+        "cos": 0.9830474,
+        "rel_l2": 0.1862405,
+        "max_abs": 20.875,
+        "router_top8_overlap": 0.934659
+      },
+      {
+        "visit": 47,
+        "cos": 0.980857,
+        "rel_l2": 0.1949186,
+        "max_abs": 39.8125,
+        "router_top8_overlap": 0.872159
+      }
+    ]
+  }
+}

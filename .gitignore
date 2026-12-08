@@ -1,0 +1,103 @@
+# ---------------------------------------------------------------------------
+# Build trees (CMake / Ninja / Xcode)
+# ---------------------------------------------------------------------------
+build/
+build_*/
+build-*/
+cmake-build-*/
+out/
+CMakeCache.txt
+CMakeFiles/
+CMakeUserPresets.json
+CTestTestfile.cmake
+cmake_install.cmake
+compile_commands.json
+Testing/
+DerivedData/
+*.xcodeproj/
+*.xcworkspace/
+
+# Compiled objects / libraries / binaries
+*.o
+*.a
+*.so
+*.dylib
+*.dSYM/
+probes/metal4_smoke
+probes/metal_cpp_check
+
+# ---------------------------------------------------------------------------
+# Model weights, checkpoints & packed containers (NEVER commit — 20+ GB)
+# ---------------------------------------------------------------------------
+/model
+/model/
+weights/
+*.ink5
+*.ink5.tmp
+*.safetensors
+*.gguf
+*.bin
+*.pt
+*.pth
+*.ckpt
+*.npz
+*.npy
+*.mlpackage/
+*.mlmodelc/
+
+# Metal shader binaries & pipeline archives
+*.mtl4archive
+*.air
+*.metallib
+*.metal-ar
+shader_cache/
+
+# ---------------------------------------------------------------------------
+# Benchmark / eval / profiling outputs
+# ---------------------------------------------------------------------------
+bench_out/
+eval_out/
+golden_dump/
+*.trace/
+*.gputrace/
+/tmp/
+tmp/
+*.log
+
+# Radix NVMe cold snapshots
+nvme_cache/
+*.radix
+
+# ---------------------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------------------
+.venv/
+venv/
+ref/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# ---------------------------------------------------------------------------
+# Editors, IDEs, language servers
+# ---------------------------------------------------------------------------
+.cache/
+.clangd/
+.ccls-cache/
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ---------------------------------------------------------------------------
+# OS & local agent tooling
+# ---------------------------------------------------------------------------
+.DS_Store
+.AppleDouble
+.worktrees/
+.env
+.env.*

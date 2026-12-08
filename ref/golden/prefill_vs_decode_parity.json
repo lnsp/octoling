@@ -1,0 +1,20 @@
+{
+  "prompt_len": 28,
+  "incremental_steps": 3,
+  "standard_blas": {
+    "p47_cos": 0.9965722,
+    "logits_cos": 0.998708,
+    "logits_kl": 2.0622829333005072e-05,
+    "logits_max_abs": 2.570837,
+    "greedy_match": true,
+    "exact_zero_diff_visits": 4
+  },
+  "batch_invariant_cache_proof": {
+    "p47_cos": 1.0,
+    "logits_cos": 1.0,
+    "logits_kl": 0.0,
+    "logits_max_abs": 0.0,
+    "greedy_match": true,
+    "exact_zero_diff_visits": 48
+  }
+}
