@@ -1538,12 +1538,15 @@ kernel void inkling_pass_gate_down(
     (void)gdesc;
     threadgroup bfloat4 smem_cat[8][128]; // Exact 8,192 B = 8.0 KiB (4 TGs/core = 160 resident!)
 
-    const uint32_t M      = args.num_tokens;
-    const uint32_t m_base = tgid.y * 8u;
-    const bool is_mlp     = (tgs.x == 32u);
+    const uint32_t M        = args.num_tokens;
+    const uint32_t m_base   = tgid.y * 8u;
+    const bool is_m1_mlp64  = (M == 1u) && (tgs.x == 64u);
+    const bool is_mlp       = (tgs.x == 32u) || is_m1_mlp64;
     const uint32_t local_k  = is_mlp ? 0u : (tgid.x / 32u);
     const uint32_t sub_kind = is_mlp ? 3u : local_k;
-    const uint32_t row      = (is_mlp ? tgid.x : (tgid.x % 32u)) * 2u + uint32_t(sg_id);
+    const uint32_t row      = is_m1_mlp64
+        ? tgid.x
+        : ((is_mlp ? tgid.x : (tgid.x % 32u)) * 2u + uint32_t(sg_id));
     if (m_base >= M || row >= INK5_GATE_RANK) return;
 
     device const bfloat* w_down = nullptr;
@@ -1575,12 +1578,21 @@ kernel void inkling_pass_gate_down(
             device const float4* m4_ptr = reinterpret_cast<device const float4*>(
                 ink5_pass_gate_m_ptr(args, local_k, 0u, 1u));
             float acc = 0.0f;
-            for (uint32_t kv = uint32_t(lane_id); kv < D_VEC4; kv += 32u) {
-                float4 xv = float4(bfloat4(x4_ptr[kv] * ir_x));
-                float4 mv = float4(bfloat4(m4_ptr[kv] * ir_m));
-                float dx = ink5_dot4_nofma(float4(row4[kv]), xv);
-                float dm = ink5_dot4_nofma(float4(row4[kv + D_VEC4]), mv);
-                acc = (acc + dx) + dm;
+            static_assert((D_VEC4 % 64u) == 0u, "PassGateDown 2-way load-ahead expects D_VEC4 divisible by 64");
+            for (uint32_t kv = uint32_t(lane_id); kv < D_VEC4; kv += 64u) {
+                const bfloat4 wx0 = row4[kv];
+                const bfloat4 wm0 = row4[kv + D_VEC4];
+                const bfloat4 wx1 = row4[kv + 32u];
+                const bfloat4 wm1 = row4[kv + 32u + D_VEC4];
+                const float4  xv0 = float4(bfloat4(x4_ptr[kv] * ir_x));
+                const float4  mv0 = float4(bfloat4(m4_ptr[kv] * ir_m));
+                const float4  xv1 = float4(bfloat4(x4_ptr[kv + 32u] * ir_x));
+                const float4  mv1 = float4(bfloat4(m4_ptr[kv + 32u] * ir_m));
+                const float dx0 = ink5_dot4_nofma(float4(wx0), xv0);
+                const float dm0 = ink5_dot4_nofma(float4(wm0), mv0);
+                const float dx1 = ink5_dot4_nofma(float4(wx1), xv1);
+                const float dm1 = ink5_dot4_nofma(float4(wm1), mv1);
+                acc = (((acc + dx0) + dm0) + dx1) + dm1;
             }
             float s = ink5_simd_sum_f32(acc);
             if (lane_id == 0u) {
@@ -3807,8 +3819,8 @@ inline void ink5_build_moe_plan_128t(
         const uint32_t n_cm = n_med + n_cold;
         plan->cold_dispatch[0] = n_cm;                  plan->cold_dispatch[1] = 18u;       plan->cold_dispatch[2] = 1u;
         plan->med_dispatch[0]  = n_cm;                  plan->med_dispatch[1]  = 36u;       plan->med_dispatch[2]  = 1u;
-        // Hot Phase 1 Gate+Up: 2x X-tiles of 32 Gate + 32 Up cols per tgid.y across NVFP4, 8-bit, AND Arena 3!
-        plan->hot_dispatch[0]  = total_hot_tiles * 2u;
+        // Hot Phase 1 Gate+Up: Arena 3 processes 64 Gate + 64 Up cols in 1 TG per hot tile; NVFP4/8-bit use 2x X-tiles!
+        plan->hot_dispatch[0]  = use_arena3 ? total_hot_tiles : (total_hot_tiles * 2u);
         plan->hot_dispatch[1]  = 18u;
         plan->hot_dispatch[2]  = 1u;
     }

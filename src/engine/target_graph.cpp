@@ -437,16 +437,19 @@ Result<TargetDispatchPlan> TargetGraph::plan_step(
         dispatches += (need_attn_stage2 ? 5u : 4u) + stage_kv_extra + dequant_wo_extra - ((fuse_sconv_res || plan_fuse_par_sconv_attn) ? 1u : 0u);
         barriers += (need_attn_stage2 ? 5u : 4u) + stage_kv_extra + dequant_wo_extra - ((fuse_sconv_res || plan_fuse_par_sconv_attn) ? 1u : 0u);
         // Family C: optional PassGateMlp + RouterTop8 + (!fuse_m1_topk ? MoeBuildPlan) + MoE + (!fuse ? SConvMlp) + ResidualAddCommitMlp
+        const bool plan_use_mc_res = (M == 1u) && fuse_pre_attn;
         if (v.has_controllers) {
-            dispatches += split_pass_gate ? 3u : 1u;
-            barriers += split_pass_gate ? 3u : 1u;
+            const uint32_t pg_mlp_steps = split_pass_gate ? 3u : 1u;
+            dispatches += pg_mlp_steps;
+            barriers += pg_mlp_steps;
         }
         if (plan.moe_regime == MoeRegime::Decode2PassCoalesced) {
             const bool use_dedup_c2b = (M >= 2u) &&
                 (slot_buf_bytes >= size_t(M) * ModelConfig::top_k * ModelConfig::d_model * sizeof(float));
             const uint32_t c2b_combine_extra = use_dedup_c2b ? 1u : 0u;
-            dispatches += 6u + c2b_combine_extra - (fuse_sconv_res ? 1u : 0u) - (fuse_m1_topk ? 1u : 0u);
-            barriers += 6u + c2b_combine_extra - (fuse_sconv_res ? 1u : 0u) - (fuse_m1_topk ? 1u : 0u);
+            const uint32_t skip_last_res_mlp = (plan_use_mc_res && (vi + 1u == sched->size())) ? 1u : 0u;
+            dispatches += 6u + c2b_combine_extra - (fuse_sconv_res ? 1u : 0u) - (fuse_m1_topk ? 1u : 0u) - skip_last_res_mlp;
+            barriers += 6u + c2b_combine_extra - (fuse_sconv_res ? 1u : 0u) - (fuse_m1_topk ? 1u : 0u) - skip_last_res_mlp;
         } else {
             const uint32_t a3_p2_quant = (plan.use_arena3_int8_mirror && v.is_nvfp4_experts) ? 1u : 0u;
             const uint32_t skip_sconv_mlp = (fuse_sconv_res || fuse_par_mlp_v) ? 1u : 0u;
@@ -792,6 +795,7 @@ Result<TargetStepResult> TargetGraph::execute_step(
     const uint32_t pg_m_tiles_large = (M + 31u) / 32u;
     const bool use_pg_down_na = (M > 32u) && (registry_ != nullptr) &&
         registry_->has(KernelId::PassGateDownNA) && registry_->has(KernelId::PassGateUpNA);
+    const bool use_pg_down_na64 = use_pg_down_na && (M >= 1024u);
     const bool use_pg_up_na = ((M > 32u) || (M == 16u && B_seq == 16u)) && (registry_ != nullptr) &&
         registry_->has(KernelId::PassGateUpNA);
     const size_t slot_buf_bytes =
@@ -1071,7 +1075,7 @@ Result<TargetStepResult> TargetGraph::execute_step(
                     emit_barrier();
                 }
                 if (use_pg_down_na) {
-                    dispatch_if_present(KernelId::PassGateDownNA, {6u, pg_m_tiles_large, 1u}, {128u, 1u, 1u});
+                    dispatch_if_present(KernelId::PassGateDownNA, {use_pg_down_na64 ? 3u : 6u, pg_m_tiles_large, 1u}, {128u, 1u, 1u});
                 } else {
                     dispatch_if_present(KernelId::PassGateDown, {96, pg_m_tiles, 1}, {64, 1, 1});
                 }
@@ -1253,7 +1257,9 @@ Result<TargetStepResult> TargetGraph::execute_step(
         if (v.has_controllers) {
             if (split_pass_gate) {
                 if (use_pg_down_na) {
-                    dispatch_if_present(KernelId::PassGateDownNA, {2u, pg_m_tiles_large, 1u}, {128u, 1u, 1u});
+                    dispatch_if_present(KernelId::PassGateDownNA, {use_pg_down_na64 ? 1u : 2u, pg_m_tiles_large, 1u}, {128u, 1u, 1u});
+                } else if (use_mc_res) {
+                    dispatch_if_present(KernelId::PassGateDown, {64u, 1u, 1u}, {32u, 1u, 1u});
                 } else {
                     dispatch_if_present(KernelId::PassGateDown, {32, pg_m_tiles, 1}, {64, 1, 1});
                 }
@@ -1399,14 +1405,16 @@ Result<TargetStepResult> TargetGraph::execute_step(
             mark_stage(ProfileStage::SConvMlp);
             emit_barrier();
         }
-        if (use_mc_res && (i + 1u < plan.visits.size()) && plan.visits[i + 1u].has_controllers) {
-            dispatch_if_present(KernelId::ResidualAddCommitMlp768, {36u, 1u, 1u}, {64u, 1u, 1u});
-        } else {
-            dispatch_if_present(use_res_mlp_768 ? KernelId::ResidualAddCommitMlp768 : KernelId::ResidualAddCommitMlp,
-                                {M, 1, 1}, {use_res_mlp_768 ? 768u : 256u, 1, 1});
+        if (!(use_mc_res && (i + 1u == plan.visits.size()))) {
+            if (use_mc_res && (i + 1u < plan.visits.size()) && plan.visits[i + 1u].has_controllers) {
+                dispatch_if_present(KernelId::ResidualAddCommitMlp768, {36u, 1u, 1u}, {64u, 1u, 1u});
+            } else {
+                dispatch_if_present(use_res_mlp_768 ? KernelId::ResidualAddCommitMlp768 : KernelId::ResidualAddCommitMlp,
+                                    {M, 1, 1}, {use_res_mlp_768 ? 768u : 256u, 1, 1});
+            }
+            mark_stage(ProfileStage::ResidualMlp);
+            emit_barrier();
         }
-        mark_stage(ProfileStage::ResidualMlp);
-        emit_barrier();
 
         const bool is_core_pass_end =
             (v.stage == VisitStage::Core) && (v.physical_layer_id == ModelConfig::core_end - 1u);

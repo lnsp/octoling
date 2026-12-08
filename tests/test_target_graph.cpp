@@ -177,9 +177,9 @@ void test_target_dispatch_planner() {
             CHECK(p->moe_regime == MoeRegime::Decode2PassCoalesced, "B=1 => Decode2PassCoalesced");
             CHECK(p->capture_dspark_taps, "N=3 => DSpark taps enabled");
             CHECK(!p->use_arena3_int8_mirror, "B=1 never uses Arena 3 INT8 mirror");
-            // 1 embed + 24*(2+4+5) + 24*(5+4+3+5) + 2 final/lm_head = 675 dispatches, 674 barriers (fused M==1 Top-8, Pre-Attn, RelPos+KV, Single-Split Sink+Gate)
-            CHECK(p->dispatches_total == 675, "exact 675 dispatches for B=1 N=3");
-            CHECK(p->barriers_total == 674, "exact 674 intra-encoder barriers for B=1 N=3");
+            // 1 embed + 24*(2+4+5) + 24*(5+4+3+5) - 1 (skip dead visit-47 ResidualMlp under MC_RESIDUAL) + 2 final/lm_head = 674 dispatches, 673 barriers
+            CHECK(p->dispatches_total == 674, "exact 674 dispatches for B=1 N=3");
+            CHECK(p->barriers_total == 673, "exact 673 intra-encoder barriers for B=1 N=3");
         }
 
         // OOB token_seq_indices must be rejected

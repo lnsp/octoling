@@ -2456,11 +2456,13 @@ kernel void inkling_router_top8_na(
 
 // =============================================================================
 // --- Kernel 8: 0-B TGEM Neural-Accelerator Pass-Gate Rank-64 Down (M > 32) ---
-// Grid: {2 * K_sub, ceil(M/32), 1} ({6, ceil(M/32), 1} for 3In, {2, ceil(M/32), 1} for MLP)
+// Grid:
+//   M <  1024: {2 * K_sub, ceil(M/32), 1} ({6, ceil(M/32), 1} for 3In, {2, ceil(M/32), 1} for MLP) -> N_TILE=32
+//   M >= 1024: {1 * K_sub, ceil(M/32), 1} ({3, ceil(M/32), 1} for 3In, {1, ceil(M/32), 1} for MLP) -> N_TILE=64 (-50% cat_ptr DRAM reads!)
 // requiredTG = {128, 1, 1}, TGEM = 0 B (8 TGs/core!), 0 barriers!
 // Matches ref/inkling_ref.py:286: F.linear(cat_norm.to(bfloat16), down_weight).float()
 // =============================================================================
-template <int M_TILE>
+template <int M_TILE, int N_TILE>
 inline void ink5_pass_gate_down_na_tile(
     device const bfloat* cat_ptr,
     device const bfloat* w_down,
@@ -2473,15 +2475,15 @@ inline void ink5_pass_gate_down_na_tile(
         array<int32_t, 2>{1, int32_t(INK5_GATE_IN_DIM)});
     tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tB(
         const_cast<device bfloat*>(w_down),
-        dextents<int32_t, 2>(int32_t(INK5_GATE_IN_DIM), 32),
+        dextents<int32_t, 2>(int32_t(INK5_GATE_IN_DIM), N_TILE),
         array<int32_t, 2>{1, int32_t(INK5_GATE_IN_DIM)});
     tensor<device float, dextents<int32_t, 2>, tensor_inline> tC(
         h_ptr,
-        dextents<int32_t, 2>(32, m_rem),
+        dextents<int32_t, 2>(N_TILE, m_rem),
         array<int32_t, 2>{1, int32_t(INK5_GATE_RANK)});
 
     constexpr auto desc_mm = matmul2d_descriptor(
-        M_TILE, 32, static_cast<int>(dynamic_extent),
+        M_TILE, N_TILE, static_cast<int>(dynamic_extent),
         false, true, false,
         matmul2d_descriptor::mode::multiply);
     matmul2d<desc_mm, execution_simdgroups<4>> op;
@@ -2501,10 +2503,11 @@ kernel void inkling_pass_gate_down_na(
     if (m0 >= int32_t(M)) return;
     const int32_t  m_rem = min(32, int32_t(M) - m0);
 
-    const bool     is_mlp   = (tgs.x == 2u);
-    const uint32_t local_k  = is_mlp ? 0u : (tgid.x >> 1u);
+    const bool     is_n64   = (tgs.x == 1u || tgs.x == 3u);
+    const bool     is_mlp   = (tgs.x == 1u || tgs.x == 2u);
+    const uint32_t local_k  = is_mlp ? 0u : (is_n64 ? tgid.x : (tgid.x >> 1u));
     const uint32_t sub_kind = is_mlp ? 3u : local_k;
-    const uint32_t n0       = (tgid.x & 1u) * 32u;
+    const uint32_t n0       = is_n64 ? 0u : ((tgid.x & 1u) * 32u);
 
     device const bfloat* w_down = nullptr;
     if      (sub_kind == 0u) w_down = ink5_as_cptr<bfloat>(desc.va_ctrl_attn_down);
@@ -2516,38 +2519,57 @@ kernel void inkling_pass_gate_down_na(
     device const bfloat* w_ptr   = w_down + uint64_t(n0) * uint64_t(INK5_GATE_IN_DIM);
     device float*        h_ptr   = ink5_pass_gate_h_ptr(args, local_k, uint32_t(m0), M) + n0;
 
-    if (m_rem <= 16) {
-        ink5_pass_gate_down_na_tile<16>(cat_ptr, w_ptr, h_ptr, m_rem);
+    if (is_n64) {
+        if (m_rem <= 16) {
+            ink5_pass_gate_down_na_tile<16, 64>(cat_ptr, w_ptr, h_ptr, m_rem);
+        } else {
+            ink5_pass_gate_down_na_tile<32, 64>(cat_ptr, w_ptr, h_ptr, m_rem);
+        }
     } else {
-        ink5_pass_gate_down_na_tile<32>(cat_ptr, w_ptr, h_ptr, m_rem);
+        if (m_rem <= 16) {
+            ink5_pass_gate_down_na_tile<16, 32>(cat_ptr, w_ptr, h_ptr, m_rem);
+        } else {
+            ink5_pass_gate_down_na_tile<32, 32>(cat_ptr, w_ptr, h_ptr, m_rem);
+        }
     }
 }
 
 // =============================================================================
-// --- Kernel 9: 8.0 KiB 2-BF16 Ozaki-Exact Pass-Gate Up NA (M > 32) ---
+// --- Kernel 9: 8.0 KiB 2-BF16 Ozaki-Exact Pass-Gate Up NA (M > 32 & B=16) ---
 // Grid: {36 * K_sub, ceil(M/32), 1} ({108, ceil(M/32), 1} for 3In, {36, ceil(M/32), 1} for MLP)
-// requiredTG = {128, 1, 1}, TGEM = exact 8,192 B (8.0 KiB -> 4 TGs/core = 160 resident!), 1 barrier!
+// requiredTG = {128, 1, 1}, TGEM = exact 8,192 B (8.0 KiB -> 4 TGs/core = 160 resident!)
 // Decomposes FP32 h -> bfloat hi + bfloat lo (16-bit mantissa exact, <= 1.5e-5 rel error),
-// runs 71.2 TFLOPS BF16 NA matmul2d into FP32 cooperative accumulators, and applies exact
-// Safe FP32 no-FMA gated update directly from cooperative registers (0 TGEM dump!).
+// runs 71.2 TFLOPS BF16 NA matmul2d into FP32 cooperative accumulators, then aliases the dead
+// 8.0 KiB h_hi/h_lo TGEM for 16-row half-tile staging into 256-B (16x float4) full-cacheline
+// coalesced burst RMW on x_base & m_base_ptr (zero partial-cacheline DRAM RMW thrashing, 0 ULP!).
 // =============================================================================
+union alignas(16) Ink5PassGateUpTg {
+    struct {
+        bfloat h_hi[32u * INK5_GATE_RANK]; // 4,096 B
+        bfloat h_lo[32u * INK5_GATE_RANK]; // 4,096 B
+    } h;
+    float  out[32u * 64u];  // 8,192 B: [0..15][64] = (1 - forget), [16..31][64] = gain
+    float4 out4[32u * 16u]; // 8,192 B: 16 float4s (256 B = 2 full cachelines) per row
+};
+static_assert(sizeof(Ink5PassGateUpTg) == 8192u, "Ink5PassGateUpTg must be exact 8.0 KiB");
+
 template <int M_TILE>
 inline void ink5_pass_gate_up_na_tile(
-    constant Ink5VisitArgs& args,
-    threadgroup bfloat*     tg_h_hi,
-    threadgroup bfloat*     tg_h_lo,
-    device const bfloat*    w_forget,
-    device const bfloat*    w_gain,
-    uint32_t                local_k,
-    uint32_t                d_blk,
-    int32_t                 m0,
-    int32_t                 m_rem,
-    uint32_t                M)
+    constant Ink5VisitArgs&         args,
+    threadgroup Ink5PassGateUpTg&   tg,
+    device const bfloat*            w_forget,
+    device const bfloat*            w_gain,
+    uint32_t                        local_k,
+    uint32_t                        d_blk,
+    int32_t                         m0,
+    int32_t                         m_rem,
+    uint32_t                        M,
+    ushort                          tid)
 {
     tensor<threadgroup bfloat, extents<int32_t, 64, M_TILE>, tensor_inline> tH_hi(
-        tg_h_hi, extents<int32_t, 64, M_TILE>(), array<int32_t, 2>{1, 64});
+        tg.h.h_hi, extents<int32_t, 64, M_TILE>(), array<int32_t, 2>{1, 64});
     tensor<threadgroup bfloat, extents<int32_t, 64, M_TILE>, tensor_inline> tH_lo(
-        tg_h_lo, extents<int32_t, 64, M_TILE>(), array<int32_t, 2>{1, 64});
+        tg.h.h_lo, extents<int32_t, 64, M_TILE>(), array<int32_t, 2>{1, 64});
 
     using TWDev = tensor<device bfloat, dextents<int32_t, 2>, tensor_inline>;
     const uint64_t w_off = uint64_t(d_blk * 64u) * uint64_t(INK5_GATE_RANK);
@@ -2579,21 +2601,71 @@ inline void ink5_pass_gate_up_na_tile(
     device const float* m_base_ptr = ink5_pass_gate_m_ptr(args, local_k, uint32_t(m0), M);
     const uint32_t d0 = d_blk * 64u;
 
-    #pragma unroll
-    for (uint16_t i = 0u; i < cPf.get_capacity(); ++i) {
-        if (cPf.is_valid_element(i)) {
-            auto coord = cPf.get_multidimensional_index(i);
-            const uint32_t col = uint32_t(coord[0]); // 0..63
-            const uint32_t lm  = uint32_t(coord[1]); // 0..M_TILE-1
-            if (lm < uint32_t(m_rem) && col < 64u) {
-                const uint64_t off = uint64_t(lm) * uint64_t(INK5_D_MODEL) + uint64_t(d0 + col);
-                float forget  = ink5_tanh(cPf[i]);
-                float gain    = ink5_tanh(cPg[i]);
-                float one_m_f = 1.0f - forget;
-                float tx      = one_m_f * x_base[off];
-                float tm      = gain * m_base_ptr[off];
-                x_base[off]   = tx + tm;
+    if constexpr (M_TILE == 16) {
+        (void)tid;
+        #pragma unroll
+        for (uint16_t i = 0u; i < cPf.get_capacity(); ++i) {
+            if (cPf.is_valid_element(i)) {
+                auto coord = cPf.get_multidimensional_index(i);
+                const uint32_t col = uint32_t(coord[0]); // 0..63
+                const uint32_t lm  = uint32_t(coord[1]); // 0..M_TILE-1
+                if (lm < uint32_t(m_rem) && col < 64u) {
+                    const uint64_t off = uint64_t(lm) * uint64_t(INK5_D_MODEL) + uint64_t(d0 + col);
+                    float forget  = ink5_tanh(cPf[i]);
+                    float gain    = ink5_tanh(cPg[i]);
+                    float one_m_f = 1.0f - forget;
+                    float tx      = one_m_f * x_base[off];
+                    float tm      = gain * m_base_ptr[off];
+                    x_base[off]   = tx + tm;
+                }
             }
+        }
+        return;
+    }
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    device float4*       x_base4 = reinterpret_cast<device float4*>(x_base + d0);
+    device const float4* m_base4 = reinterpret_cast<device const float4*>(m_base_ptr + d0);
+    constexpr uint32_t D_STRIDE4 = INK5_D_MODEL / 4u; // 576
+    constexpr uint32_t N_HALVES  = 2u;
+    const uint32_t row_base = uint32_t(tid >> 4u); // 0..7 (8 rows in parallel across 128 threads)
+    const uint32_t v4_col   = uint32_t(tid & 15u); // 0..15 (16 lanes x float4 = 256 B = 2 full cachelines)
+
+    #pragma unroll
+    for (uint32_t half_idx = 0u; half_idx < N_HALVES; ++half_idx) {
+        const uint32_t half_m0   = half_idx * 16u;
+        const uint32_t half_rows = (uint32_t(m_rem) > half_m0) ? min(16u, uint32_t(m_rem) - half_m0) : 0u;
+        #pragma unroll
+        for (uint16_t i = 0u; i < cPf.get_capacity(); ++i) {
+            if (cPf.is_valid_element(i)) {
+                auto coord = cPf.get_multidimensional_index(i);
+                const uint32_t col = uint32_t(coord[0]); // 0..63
+                const uint32_t lm  = uint32_t(coord[1]); // 0..M_TILE-1
+                if (lm >= half_m0 && lm < (half_m0 + half_rows) && col < 64u) {
+                    const uint32_t lr = lm - half_m0;
+                    const float forget = ink5_tanh(cPf[i]);
+                    const float gain   = ink5_tanh(cPg[i]);
+                    tg.out[lr * 64u + col]         = 1.0f - forget;
+                    tg.out[(16u + lr) * 64u + col] = gain;
+                }
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        for (uint32_t lr = row_base; lr < half_rows; lr += 8u) {
+            const uint64_t row_off4 = uint64_t(half_m0 + lr) * uint64_t(D_STRIDE4) + uint64_t(v4_col);
+            const float4 omf4 = tg.out4[lr * 16u + v4_col];
+            const float4 g4   = tg.out4[(16u + lr) * 16u + v4_col];
+            const float4 xv4  = x_base4[row_off4];
+            const float4 mv4  = m_base4[row_off4];
+            x_base4[row_off4] = float4(
+                (omf4.x * xv4.x) + (g4.x * mv4.x),
+                (omf4.y * xv4.y) + (g4.y * mv4.y),
+                (omf4.z * xv4.z) + (g4.z * mv4.z),
+                (omf4.w * xv4.w) + (g4.w * mv4.w));
+        }
+        if (half_idx + 1u < N_HALVES) {
+            threadgroup_barrier(mem_flags::mem_threadgroup);
         }
     }
 }
@@ -2607,8 +2679,7 @@ kernel void inkling_pass_gate_up_na(
     ushort tid                           [[thread_index_in_threadgroup]])
 {
     (void)gdesc;
-    threadgroup bfloat tg_h_hi[32u * INK5_GATE_RANK]; // 4,096 B
-    threadgroup bfloat tg_h_lo[32u * INK5_GATE_RANK]; // 4,096 B -> Exact 8,192 B = 8.0 KiB
+    threadgroup Ink5PassGateUpTg tg; // Exact 8,192 B = 8.0 KiB
 
     const uint32_t M        = args.num_tokens;
     const int32_t  m0       = int32_t(tgid.y) * 32;
@@ -2626,11 +2697,11 @@ kernel void inkling_pass_gate_up_na(
             const float  hv = h_src[idx];
             const bfloat hi = bfloat(hv);
             const bfloat lo = bfloat(hv - float(hi));
-            tg_h_hi[idx] = hi;
-            tg_h_lo[idx] = lo;
+            tg.h.h_hi[idx] = hi;
+            tg.h.h_lo[idx] = lo;
         } else {
-            tg_h_hi[idx] = bfloat(0.0f);
-            tg_h_lo[idx] = bfloat(0.0f);
+            tg.h.h_hi[idx] = bfloat(0.0f);
+            tg.h.h_lo[idx] = bfloat(0.0f);
         }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -2652,8 +2723,8 @@ kernel void inkling_pass_gate_up_na(
     }
 
     if (m_rem <= 16) {
-        ink5_pass_gate_up_na_tile<16>(args, tg_h_hi, tg_h_lo, w_forget, w_gain, local_k, d_blk, m0, m_rem, M);
+        ink5_pass_gate_up_na_tile<16>(args, tg, w_forget, w_gain, local_k, d_blk, m0, m_rem, M, tid);
     } else {
-        ink5_pass_gate_up_na_tile<32>(args, tg_h_hi, tg_h_lo, w_forget, w_gain, local_k, d_blk, m0, m_rem, M);
+        ink5_pass_gate_up_na_tile<32>(args, tg, w_forget, w_gain, local_k, d_blk, m0, m_rem, M, tid);
     }
 }

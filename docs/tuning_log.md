@@ -1879,6 +1879,32 @@ Profiled (`StageSum` avg per 1024-token chunk): `exact` `1,508.8 ms/chunk` (`wal
   - **`B=1 Plain & --dspark`**: `b1_exact 67.41` (`+0.21%`), `b1_turbo 84.32` (`+0.17%`), `dspark_exact 103.20`, `dspark_turbo 125.06` (`+0.46%` vs #72, `LmHead 1.01 -> 0.85 ms`, `replays=0`).
   - **Shifted `B=16` Top Stages (`exact` `28.51 ms` / `turbo` `23.80 ms`)**: `MoeHotNvfp4 7.17/7.17 ms`, `Qkvg 6.44/4.10 ms`, `WoProj 3.14/2.17 ms`, `LmHead 2.08/0.88 ms`, `PassGateAttn 1.63/1.61 ms`, `MoeBuildPlan 1.38/1.37 ms`, `RelPosSink 1.24/1.24 ms`, `PassGateMlp 1.18/1.14 ms`, `ResidualAttn 1.16 ms`.
 
+---
+
+### Exp #76 — **KEEP** (`Arena 3 -50% Empty Phase-1 TGs + M>=1024 PassGateDownNA N=64 & M_TILE>16 PassGateUpNA 256-B Burst RMW + M==1 64-TG PassGateDown MLP & Visit-47 Skip`)
+- **Base Commit**: `575abc8`
+- **Changes (4 code files: `shaders/safe/inkling_safe.metal`, `shaders/attention/inkling_attn.metal`, `src/engine/target_graph.cpp`, `tests/test_target_graph.cpp`)**:
+  - **Kept Part 1 (`4K Arena 3`)**: `ink5_build_moe_plan_128t` sets `hot_dispatch[0] = use_arena3 ? total_hot_tiles : (total_hot_tiles * 2u)` (`-50%` empty Phase-1 `MoeHotNaInt8Mirror` TGs on `L0..L19`; `MoeHotNvfp4 131.12 -> 130.88 ms/chunk`).
+  - **Kept Part 2 (`4K PassGateNA`, `M_TILE`-gated for zero `B=16` regression)**:
+    - `inkling_pass_gate_down_na`: added `<16|32, 64>` `N_TILE=64` path dispatched for `M >= 1024` (`{3|1, pg_m_tiles_large, 1}`, `-50%` `cat_ptr` DRAM reads).
+    - `inkling_pass_gate_up_na`: aliased dead `8.0 KiB` `Ink5PassGateUpTg` (`h_hi/h_lo` -> `out/out4`) for uniform 16-row half-tile `256 B` (`16 x float4`) coalesced burst RMW gated to `M_TILE > 16` (`4K` Prefill where `170 MB >> SLC`), while preserving the direct cooperative-register RMW for `M_TILE == 16` (`B=16`, `147 KiB` L2/SLC resident -> `PassGateAttn 0.00 ms` shift vs `-1.23%` regression before gating!).
+  - **Kept Part 3a (`B=1` `PassGateDown` + Visit-47 Skip)**:
+    - `inkling_pass_gate_down`: upgraded `M == 1` MLP to all-40-core `{64, 1, 1} x {32, 1, 1}` + 2-way upfront `row4` load-ahead (`kv += 64u`, `0` tail, `0.000000 ULP`) — cutting `PassGateAttn 0.56 -> 0.51 ms` and `PassGateMlp 0.55 -> 0.47–0.51 ms`.
+    - `TargetGraph::execute_step` & `plan_step` & `test_target_graph.cpp`: skipped dead Visit-47 `ResidualAddCommitMlp768` under `use_mc_res` (`675/674 -> 674/673`, `ResidualMlp 0.49 -> 0.47 ms`).
+  - **Dropped Part 3b (Modular Ablation)**: Reverted fused `mlp_norm` in `RouterTop8` + `!has_controllers` 36-core `ResidualAddCommitAttn768` — it regressed `RouterTop8` by `+0.16..+0.20 ms` and `ResidualAttn` by `+0.13 ms` (wiping out `-0.12 ms` from deleting `PassGateNorm768`) and shifted `exact_m1` replay hash (`83ae2c02672ba3fa -> 7e8834544ec80b51`).
+- **Correctness Gate (Stage-2 `full`)**: **100% BIT-EXACT PASS**
+  - Build: all 21 Release targets `0` warnings; `11/11` sandboxed CTest PASS (`0.40s`, `674/673` B=1 plan verified); `72/72` MSL 4.1 PSOs (`maxTGEM = 26,640 B <= 32 KiB`, `344.77 MiB <= 350 MiB`).
+  - **ALL 7/7 replays `0.000000 ULP` BIT-IDENTICAL**: `exact_m1=83ae2c02672ba3fa`, `exact_m8=52fae28ee31c697a`, `exact_m29=b964b99886fd1f15`, `turbo_m29=41c4115f59bdf9ed`, `turbo_m128_off=6786fd2661409ff1`, `arena3_m128_off=6786fd2661409ff1`, `arena3_m128_on=f0ad7e3344c10062`.
+  - `M=128` Arena 3 parity exact (`v47_cos=0.980063`, `kl_last=3.45e-6`, `greedy=0.9453`, `argmax=220/220`); `M=29` Tier-1 golden bit-exact (`exact 0.997005`, `turbo-safe 0.996759`, `greedy 1.0000`); lossless `--dspark` (`replays=0`, `acc=70.0%`).
+- **Performance (Stage-2 `full` vs Exp #75 `575abc8`, ZERO Regressions — 5 New All-Time Records!)**:
+  - **`B=1 Plain (turbo-safe)`**: `84.32 ->` **`84.89 tok/s`** (**`+0.68%`**, `exp76_clean_full` **`85.08 tok/s` `+0.90%`**, first ever `> 85.0`!) — **NEW RECORD!**
+  - **`B=1 Plain (exact)`**: `67.41 ->` **`67.58 tok/s`** (**`+0.25%`**, `exp76_clean_full` **`67.71 tok/s` `+0.45%`**) — **NEW RECORD!**
+  - **`4K Prefill (exact)`**: `3,892.80 ->` **`3,901.02 tok/s`** (`44.24 TFLOPS`, **`+0.21%`**, `PassGateAttn 21.39 -> 20.29 ms` **`-1.09 ms/chunk`**) — **FIRST RECORD OVER `3,900 tok/s`!**
+  - **`4K Prefill (turbo std)`**: `3,873.23 ->` **`3,881.75 tok/s`** (`44.03 TFLOPS`, **`+0.22%`**, `PassGateAttn 21.53 -> 20.43 ms` **`-1.11 ms/chunk`**) — **FIRST RECORD OVER `44.0 TFLOPS`!**
+  - **`4K Prefill (turbo Arena 3)`**: `4,747.12 ->` **`4,754.21 tok/s`** (`peak 4,761.15` = **`54.00 TFLOPS`**, `exp76_clean_full` median **`4,758.80`** = `53.97 TF`, `PassGateAttn 21.65 -> 20.50 ms` `-1.15 ms/chunk`, `MoeHotNvfp4 131.12 -> 130.88 ms`) — **NEW RECORD!**
+  - **`B=1 --dspark` & `B=16`**: `dspark_exact 103.23`, `dspark_turbo 125.17` (`wall 389.7 -> 388.0 ms`, `replays=0`), `b16_exact 632.14` (`StageSum 28.51->28.52 ms` flat), `b16_turbo 772.49` (`PassGateAttn/Mlp +0.00/+0.01 ms` flat).
+
+
 
 
 
