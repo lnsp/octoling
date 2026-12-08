@@ -3280,7 +3280,7 @@ inline void ink5_router_top8_single_tok_128t(
 constant constexpr uint32_t INK5_MOE_HIST_STRIDE = INK5_N_EXPERTS + 2u;
 
 // Build complete MoePlanHeader + sorted token slots + LPT-sorted Hot/Med/Cold buckets
-// Executed by a single TG of 128 threads (1 thread per expert 0..127; also safe if launched with 256 threads)
+// Executed by a single TG of 128..512 threads (4..16 warps for 1-warp/tok Top-8 when M <= 16; 128t expert scan)
 inline void ink5_build_moe_plan_128t(
     constant LayerDescriptor& desc,
     constant Ink5VisitArgs& args,
@@ -3293,20 +3293,22 @@ inline void ink5_build_moe_plan_128t(
     threadgroup uint32_t* s_sort_cnt,
     threadgroup uint32_t* s_sort_id,
     threadgroup uint16_t* s_chunk_cnt,
-    threadgroup uint32_t* s_topk_ids = nullptr)
+    threadgroup uint32_t* s_topk_ids = nullptr,
+    ushort num_sgs = 4u)
 {
     if (args.va_moe_plan == nullptr) return;
     device MoePlanHeader* plan = ink5_as_ptr<MoePlanHeader>(args.va_moe_plan);
     const uint32_t M = args.num_tokens;
     bool use_sh_topk = false;
 
-    // 0. When 32-TG RouterTop8 staged FP32 router_logits (M <= 16), run barrier-free 4-SG warp-shuffle Top-8!
-    //    4 simdgroups process up to 4 tokens in parallel; each lane holds 4 experts -> 0 barriers inside loop!
+    // 0. When multi-TG RouterTop8 staged FP32 router_logits (M <= 16), run barrier-free 1-warp/tok Top-8!
+    //    Up to 16 simdgroups (512 threads) process all M <= 16 tokens in parallel -> 0 serial loop, 0 barriers!
     if (compute_topk_from_logits && args.va_router_logits != nullptr && M <= 16u) {
-        if (sg_id < 4u) {
+        const uint32_t active_sgs = max(uint32_t(num_sgs), 4u);
+        if (uint32_t(sg_id) < active_sgs) {
             device const float* router_logits = ink5_as_cptr<float>(args.va_router_logits);
             device const float* gate_b        = ink5_as_cptr<float>(desc.va_router_bias);
-            for (uint32_t tok = uint32_t(sg_id); tok < M; tok += 4u) {
+            for (uint32_t tok = uint32_t(sg_id); tok < M; tok += active_sgs) {
                 device const float* row_logits = router_logits + uint64_t(tok) * uint64_t(INK5_N_EXPERTS);
                 float sc0, sc1, sc2, sc3;
                 float bi0, bi1, bi2, bi3;
@@ -3497,8 +3499,10 @@ inline void ink5_build_moe_plan_128t(
             ? s_topk_ids
             : reinterpret_cast<threadgroup uint32_t*>(s_chunk_cnt);
         if (!use_sh_topk) {
-            for (uint32_t s = uint32_t(tid); s < total_slots; s += 128u) {
-                sh_ids[s] = topk_ids[s];
+            if (tid < 128u) {
+                for (uint32_t s = uint32_t(tid); s < total_slots; s += 128u) {
+                    sh_ids[s] = topk_ids[s];
+                }
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
         }
@@ -3602,10 +3606,12 @@ inline void ink5_build_moe_plan_128t(
         return;
     }
 
-    // Batched / Prefill path (M > 8): Zero-atomic, zero-bank-conflict 32-chunk TGEM histogram -> 0-ULP identical sorted_slots!
+    // Batched / Prefill path (M > 32): Zero-atomic, zero-bank-conflict 32-chunk TGEM histogram -> 0-ULP identical sorted_slots!
     if (total_slots <= 65535u) {
-        for (uint32_t idx = uint32_t(tid); idx < (32u * INK5_MOE_HIST_STRIDE); idx += 128u) {
-            s_chunk_cnt[idx] = 0u;
+        if (tid < 128u) {
+            for (uint32_t idx = uint32_t(tid); idx < (32u * INK5_MOE_HIST_STRIDE); idx += 128u) {
+                s_chunk_cnt[idx] = 0u;
+            }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -3623,29 +3629,32 @@ inline void ink5_build_moe_plan_128t(
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
+        // 4-warp SIMD exclusive prefix scan over counts[0..127] (-1 barrier, -128 serial tid==0 iters!)
+        uint32_t off_excl = 0u;
         if (tid < INK5_N_EXPERTS) {
             for (uint32_t c = 0u; c < 32u; ++c) {
                 cnt += uint32_t(s_chunk_cnt[c * INK5_MOE_HIST_STRIDE + uint32_t(tid)]);
             }
             s_counts[tid]      = cnt;
             expert_counts[tid] = cnt;
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-
-        if (tid == 0u) {
-            uint32_t running = 0u;
-            for (uint32_t e = 0u; e < INK5_N_EXPERTS; ++e) {
-                s_offsets[e]      = running;
-                expert_offsets[e] = running;
-                running += s_counts[e];
+            off_excl = simd_prefix_exclusive_sum(cnt);
+            if (lane_id == 31u) {
+                s_offsets[sg_id] = off_excl + cnt;
             }
-            s_offsets[INK5_N_EXPERTS]      = running;
-            expert_offsets[INK5_N_EXPERTS] = running;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         if (tid < INK5_N_EXPERTS) {
-            uint32_t run = s_offsets[tid];
+            uint32_t warp_off = 0u;
+            for (ushort w = 0u; w < sg_id; ++w) {
+                warp_off += s_offsets[w];
+            }
+            const uint32_t my_off = warp_off + off_excl;
+            expert_offsets[tid] = my_off;
+            if (tid == 127u) {
+                expert_offsets[INK5_N_EXPERTS] = my_off + cnt;
+            }
+            uint32_t run = my_off;
             for (uint32_t c = 0u; c < 32u; ++c) {
                 uint32_t idx = c * INK5_MOE_HIST_STRIDE + uint32_t(tid);
                 uint32_t v   = uint32_t(s_chunk_cnt[idx]);
@@ -3727,36 +3736,52 @@ inline void ink5_build_moe_plan_128t(
         }
     }
 
-    // 5. Pack bucket_expert_ids = [hot (LPT-desc) | med (4..8) | cold (1..3)] & emit indirect grids
-    if (tid == 0u) {
-        uint32_t n_hot = 0u, n_med = 0u, n_cold = 0u;
-        uint32_t total_hot_tiles = 0u;
-        uint32_t out_idx = 0u;
+    // 5. Parallel 4-warp bucket_expert_ids packing = [hot (LPT-desc) | med (4..8) | cold (1..3)] & indirect grids
+    //    Eliminates 384 serial tid==0 iterations while preserving bit-exact bucket order (0.000000 ULP!).
+    uint32_t med_excl = 0u, cold_excl = 0u;
+    uint32_t is_med_u = 0u, is_cold_u = 0u;
+    if (tid < INK5_N_EXPERTS) {
+        const uint32_t sc_sorted = s_sort_cnt[tid];
+        const uint32_t is_hot_s  = (sc_sorted >= INK5_MOE_HOT_MIN_TOKENS) ? 1u : 0u;
+        const uint32_t hot_tiles = (is_hot_s != 0u) ? ((sc_sorted + 63u) / 64u) : 0u;
+        if (is_hot_s != 0u) {
+            bucket_ids[tid] = s_sort_id[tid];
+        }
+        is_med_u  = (cnt >= 4u && cnt <= INK5_MOE_MED_MAX_TOKENS) ? 1u : 0u;
+        is_cold_u = (cnt >= 1u && cnt <= INK5_MOE_COLD_MAX_TOKENS) ? 1u : 0u;
 
-        // Hot bucket first (LPT-sorted descending!)
-        for (uint32_t i = 0u; i < INK5_N_EXPERTS; ++i) {
-            if (s_sort_cnt[i] >= INK5_MOE_HOT_MIN_TOKENS) {
-                bucket_ids[out_idx++] = s_sort_id[i];
-                total_hot_tiles += (s_sort_cnt[i] + 63u) / 64u;
-                ++n_hot;
-            }
+        const uint32_t hot_s   = simd_sum(is_hot_s);
+        const uint32_t tiles_s = simd_sum(hot_tiles);
+        med_excl  = simd_prefix_exclusive_sum(is_med_u);
+        cold_excl = simd_prefix_exclusive_sum(is_cold_u);
+        if (lane_id == 31u) {
+            s_offsets[0u  + sg_id] = hot_s;
+            s_offsets[4u  + sg_id] = tiles_s;
+            s_offsets[8u  + sg_id] = med_excl  + is_med_u;
+            s_offsets[12u + sg_id] = cold_excl + is_cold_u;
         }
-        // Medium bucket (4 <= m_e <= 8, deterministic ascending expert_id)
-        for (uint32_t e = 0u; e < INK5_N_EXPERTS; ++e) {
-            uint32_t c_e = s_counts[e];
-            if (c_e >= 4u && c_e <= INK5_MOE_MED_MAX_TOKENS) {
-                bucket_ids[out_idx++] = e;
-                ++n_med;
-            }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const uint32_t n_hot           = s_offsets[0]  + s_offsets[1]  + s_offsets[2]  + s_offsets[3];
+    const uint32_t total_hot_tiles = s_offsets[4]  + s_offsets[5]  + s_offsets[6]  + s_offsets[7];
+    const uint32_t n_med           = s_offsets[8]  + s_offsets[9]  + s_offsets[10] + s_offsets[11];
+    const uint32_t n_cold          = s_offsets[12] + s_offsets[13] + s_offsets[14] + s_offsets[15];
+
+    if (tid < INK5_N_EXPERTS) {
+        uint32_t warp_med = 0u, warp_cold = 0u;
+        for (ushort w = 0u; w < sg_id; ++w) {
+            warp_med  += s_offsets[8u  + w];
+            warp_cold += s_offsets[12u + w];
         }
-        // Cold bucket (1 <= m_e <= 3, deterministic ascending expert_id)
-        for (uint32_t e = 0u; e < INK5_N_EXPERTS; ++e) {
-            uint32_t c_e = s_counts[e];
-            if (c_e >= 1u && c_e <= INK5_MOE_COLD_MAX_TOKENS) {
-                bucket_ids[out_idx++] = e;
-                ++n_cold;
-            }
+        if (is_med_u != 0u) {
+            bucket_ids[n_hot + warp_med + med_excl] = uint32_t(tid);
+        } else if (is_cold_u != 0u) {
+            bucket_ids[n_hot + n_med + warp_cold + cold_excl] = uint32_t(tid);
         }
+    }
+
+    if (tid == 0u) {
 
         const bool use_arena3 = ((args.flags & INK5_ARGS_FLAG_USE_ARENA3) != 0u) &&
                                 (M >= INK5_ARENA3_MIN_M) &&
@@ -3872,11 +3897,12 @@ kernel void inkling_router_top8(
                                      tg.single.s_val, tg.single.s_idx, tg.single.s_scores);
 }
 
-// Standalone single-TG MoePlanHeader builder (dispatched {1, 1, 1}, {128..256, 1, 1} after barrier)
+// Standalone single-TG MoePlanHeader builder (dispatched {1, 1, 1}, {128..512, 1, 1} after barrier)
 kernel void inkling_moe_build_plan(
     constant LayerDescriptor& desc       [[buffer(0)]],
     constant Ink5VisitArgs& args         [[buffer(1)]],
     constant Ink5GlobalDescriptor& gdesc [[buffer(2)]],
+    uint3  tg_sz                         [[threads_per_threadgroup]],
     ushort tid                           [[thread_index_in_threadgroup]],
     ushort sg_id                         [[simdgroup_index_in_threadgroup]],
     ushort lane_id                       [[thread_index_in_simdgroup]])
@@ -3889,9 +3915,10 @@ kernel void inkling_moe_build_plan(
     alignas(4) threadgroup uint16_t s_chunk_cnt[32u * INK5_MOE_HIST_STRIDE]; // 8,320 B (0 bank conflicts!)
     threadgroup uint32_t s_topk_ids[16u * INK5_TOP_K];            //   512 B (0 mem_device flushes for M <= 16!)
 
-    const bool from_logits = (args.va_router_logits != nullptr && args.num_tokens <= 16u);
+    const bool   from_logits = (args.va_router_logits != nullptr && args.num_tokens <= 16u);
+    const ushort num_sgs     = ushort(max(tg_sz.x >> 5u, 4u));
     ink5_build_moe_plan_128t(desc, args, from_logits, tid, sg_id, lane_id,
-                             s_counts, s_offsets, s_sort_cnt, s_sort_id, s_chunk_cnt, s_topk_ids);
+                             s_counts, s_offsets, s_sort_cnt, s_sort_id, s_chunk_cnt, s_topk_ids, num_sgs);
 }
 
 // Brief alias: fused single-TG router + indirect planner (Grid {1, 1, 1}, TG {128, 1, 1})

@@ -1744,6 +1744,40 @@ Profiled (`StageSum` avg per 1024-token chunk): `exact` `1,508.8 ms/chunk` (`wal
     - `Arena 3`: `MoeHotLast4 22.70->22.17 ms` (`-1.31 ms` norm), `MoeCold 7.54->5.96 ms` (`-1.78 ms` norm), `MoeMedium 3.25->2.81 ms` (`-0.54 ms` norm) = **`-3.63 ms/2K` (`-7.3 ms/4K`) direct kernel win**.
   - **All Other Workloads Held**: `b1_exact 67.23 (+0.87%)`, `b1_turbo StageSum 14.56->14.40 ms`, `b16_exact StageSum 29.56->29.55 ms`, `b16_turbo StageSum 24.70->24.55 ms`, `dspark_turbo 123.70` (`replays=0`).
 
+---
+
+### Exp #68 — **DISCARD** (`DSpark ctx_kv_prefill Skip + Mode 1/2 Head Load-Ahead + Vectorized Attn KV + 2m8 FP8-K — Stage-1 Flat on --dspark (-0.13%/+0.21%) & Regressed B=1 (-1.62%/-0.70%)`)
+- **Base Commit**: `0b82035` (Exp #66 KEEP on `/tmp/octoling-impl` `main`; pre-staged `a6b92f2` from `@perf-impl-3`)
+- **Changes Tested (`shaders/gemm/inkling_dspark.metal`, `shaders/attention/inkling_attn.metal`)**:
+  - Skipped dead tasks `< 40` in `dspark_qkv_ctx_impl` when `params.logits_stride == 0u`.
+  - Added `kb += 3` (BF16) / `kb_loc += 2` (INT8-g64) upfront load-ahead in `DSparkFull201kHead` Mode 1 and upfront `U_256` + `base_row` loads in Mode 2.
+  - Vectorized `uchar4`/`char4`/`bfloat4` loads and replaced all 8 FP8-K decode sites with 4-op `ink5_e4m3x4_to_float4_2m8(qk) * (sk * 256.0f)` in `inkling_attn.metal`.
+- **Stage-1 Results (`quick:dspark,b1`, `14.29s`, `67/67` PSOs, `maxTGEM=26,640 B`, `0` NaNs, `replays=0`, `acc=70.0%`, `exact_m1`/`exact_m29`/`turbo_m29` `0 ULP` bit-identical)**:
+  - `b1_exact`: `67.23 -> 66.14 tok/s` (**`-1.62%` REGRESS**, `[66.11..66.59]`)
+  - `b1_turbo`: `83.70 -> 83.11 tok/s` (`-0.70%` FLAT, `[82.77..83.65]`)
+  - `dspark_exact`: `103.78 -> 103.65 tok/s` (`-0.13%` FLAT, `[103.45..103.67]`)
+  - `dspark_turbo`: `123.70 -> 123.96 tok/s` (`+0.21%` FLAT, `[122.54..124.63]`)
+- **Root-Cause Lessons (Guardrails)**:
+  1. **`prefill_dspark_ctx_kv` (`14.4 ms` in `fib`) is NOT compute-bound on tasks `0..39` — it is synchronous-submit + serial-barrier bound!** `octoling_bench.cpp:721-775` runs 1 synchronous command-buffer submit + `fence_event().wait_until_signaled()` per accepted verify step (`11` CPU/GPU round-trips) AND serializes `for (t = 0; t < n; ++t)` with `4` device barriers per token (`pso_fuse` + `3` layers), even though all `n` tokens & `3` layers are independent! Batching all `n` tokens (`{n,1,1}` fuse -> 1 barrier -> `{16,n,1}`/layer with 0 inter-token barriers) and/or eliminating the separate synchronous submit is where the `~10–12 ms` win actually lives.
+  2. `DSparkFull201kHead` Mode 1 (`1,571` TGs) already saturates DRAM BW like `LmHead`; `B=1` attention (`~0.6 ms`) is DRAM-bound so `2m8` FP8-K ALU savings did not beat register pressure (`-1.62%` `b1_exact`).
+
+---
+
+### Exp #69 — **KEEP** (`16-Warp Parallel MoeBuildPlan Top-8 (M<=16) + 4-Warp SIMD Prefix Scan & Parallel Bucket Pack (M>32) — 3 NEW RECORDS: B=16 Turbo 755.18 (+1.76%), B=16 Exact 614.43 (+1.34%), 4K Exact 3,871.86 (+0.31%, 43.91 TF)!`)
+- **Base Commit**: `0b82035` (Exp #66 KEEP on `/tmp/octoling-impl` `main`; pre-staged `301ee7a` from `@perf-impl-3`)
+- **Stage-1 Modular Screening (`quick:b1,b16`, `10.69s`)**: Tested alongside the `3.0 KiB` `{288,1,1}` 8-row `WoDecode` half (`inkling_dense.metal`). `B=16` jumped `+2.09% turbo` (`757.66`) / `+1.17% exact` (`613.41`), while `288-TG` `WoDecode` regressed `b1_turbo` `-0.94%` (`83.70 -> 82.91`, `2×` half-K `x_ptr` staging barriers + `2×` TG launches vs `144`-TG single-pass!). Per Carbon's `#313` modular gate, reverted the `WoDecode` `{288}` half cleanly (`inkling_dense.metal` + 1 line in `target_graph.cpp`) and Stage-2 gated ONLY the winning `MoeBuildPlan` half.
+- **Changes Kept (`src/engine/target_graph.cpp`, `shaders/safe/inkling_safe.metal`, `0` new PSOs -> `67/67`, `0` TGEM growth -> `26,640 B`, `0` dispatch/barrier count change)**:
+  - Dispatched `MoeBuildPlan` with `{clamp(((M + 3) & ~3) * 32, 128, 512), 1, 1}` for `M <= 16` (`16` warps on `B=16` = 1 dedicated warp/token, `8` warps on `--dspark` `M=7,8`) and passed `num_sgs = max(tg_sz.x >> 5, 4)` via `uint3 tg_sz [[threads_per_threadgroup]]` to eliminate the serial 4-warp token loop in Step 0 (`from_logits` Top-8).
+  - Replaced `M > 32` (`4K` Prefill) `tid == 0` 128-iter serial `s_offsets` scan (`-1` TG barrier) and Step-5 Hot/Med/Cold `bucket_ids` serial loops (`-384` serial iters/visit) with 4-warp `simd_prefix_exclusive_sum`.
+- **Correctness**: `0` warnings, `10/10` CTest, `67/67` MSL 4.1 PSOs (`maxTGEM = 26,640 B`), `344.77 MiB <= 350.00 MiB`, `0` NaNs; **ALL 7/7 replays `0.000000 ULP` 100% bit-identical FNV-1a hashes**; `M=29` Tier-1 golden & `M=128` Arena 3 parity 100% bit-identical; lossless `--dspark` (`replays=0`, `acc=70.0%`).
+- **Measured Performance (`0b82035` -> Exp #69 Stage-2 full, 3-iter medians, `44.10s` wall — 3 NEW ALL-TIME RECORDS, 0 REGRESSIONS!)**:
+  - **`B=16` Decode (`turbo-safe`)**: `742.15 ->` **`755.18 tok/s`** (**`+1.76%`, `+13.0 tok/s`, peak `756.93` — NEW ALL-TIME RECORD!** `MoeBuildPlan 1.60 -> 1.36 ms`).
+  - **`B=16` Decode (`exact`)**: `606.31 ->` **`614.43 tok/s`** (**`+1.34%`, `+8.1 tok/s`, peak `616.04` — NEW ALL-TIME RECORD!** `MoeBuildPlan 1.61 -> 1.38 ms`, `StageSum 29.55 -> 29.17 ms`).
+  - **`4K` Prefill (`exact`)**: `3,859.97 ->` **`3,871.86 tok/s`** (**`+0.31%`, `43.91 TFLOPS`, `[3870.65..3872.93]` — NEW ALL-TIME RECORD!** `MoeBuildPlan 5.55 -> 4.61 ms` **`-0.94 ms/2K` = `-1.88 ms/4K`**!).
+  - **`4K` Prefill (`turbo std` & `Arena 3`)**: `MoeBuildPlan 5.67 -> 4.68 ms` (`-0.98 ms/2K`) & `5.80 -> 4.73 ms` (`-1.07 ms/2K`); `Arena 3` `4,629.16 tok/s` (`52.50 TF`, peak `4,670.91`), `turbo std` `3,782.72 tok/s`.
+  - **All Other Workloads Held**: `b1_exact 67.16 (-0.10%)`, `b1_turbo 83.56 (-0.17%)`, `dspark_exact 103.50 (-0.27%)`, `dspark_turbo 124.25 (+0.44%, MoeBuildPlan 1.07->1.02 ms, replays=0)`.
+
+
 
 
 

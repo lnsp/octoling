@@ -1235,7 +1235,8 @@ Result<TargetStepResult> TargetGraph::execute_step(
         mark_stage(ProfileStage::RouterTop8);
         emit_barrier();
         if (!fuse_m1_topk) {
-            dispatch_if_present(KernelId::MoeBuildPlan, {1, 1, 1}, {128, 1, 1});
+            const uint32_t plan_tg_x = (M <= 16u) ? std::clamp(((M + 3u) & ~3u) * 32u, 128u, 512u) : 128u;
+            dispatch_if_present(KernelId::MoeBuildPlan, {1, 1, 1}, {plan_tg_x, 1, 1});
             mark_stage(ProfileStage::MoeBuildPlan);
             emit_barrier();
         }
