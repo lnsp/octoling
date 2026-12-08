@@ -1725,6 +1725,26 @@ Profiled (`StageSum` avg per 1024-token chunk): `exact` `1,508.8 ms/chunk` (`wal
   - **`B=1` `--dspark` (`turbo-safe`)**: `122.47 ->` **`124.14 tok/s`** (**`+1.36%`, `+1.67 tok/s`, `DSpark wall 401.9 -> 396.0 ms`, `verify 313.9 -> 309.5 ms`, `MoeBuildPlan 1.41 -> 1.07 ms` `-0.33 ms`, `replays=0` — NEW ALL-TIME RECORD!**).
   - **All Other Workloads Held**: `B=1 turbo 84.19 (+0.18%)`, `B=1 exact 66.65 (-0.98% thermal)`, `4K exact 3,792.55 (-0.50%)`, `4K turbo std 3,825.04 (-0.17%)`, `4K Arena 3 4,639.69 (-0.95% thermal)`.
 
+---
+
+### Exp #66 — **KEEP** (`4.0 KiB Dual-KB MoeMediumSimdGemm + Software-Pipelined Templated MoeHotNaMxfp8<64, IS_MXFP8> + Vectorized bfloat4/char4 Arena 3 Phase-2 Quant — NEW 4K Exact Record 3,859.97 tok/s (+1.78%, 43.78 TF), MoeHotLast4 -7.46 ms/2K (-25%), MoeCold -2.18 ms/2K (-28%)!`)
+- **Base Commit**: `79109df` (Exp #67 KEEP on `/tmp/octoling-impl` `main`; pre-staged `b0f8af2` from `@perf-impl-3`)
+- **Changes (`shaders/gemm/inkling_moe.metal` ONLY, `0` host changes, `0` new PSOs -> `67/67`, `0` TGEM growth -> `26,640 B`)**:
+  - `MoeMediumSimdGemm`: upgraded `x_k_tg4` from `2.0 KiB` (`[8 * 16]`) to `4.0 KiB` (`[8 * 32]`, preserving exact `8` TGs/core = `32/32` warps/core), coalesced `bfloat4 -> float4` `128`-K staging (`-50%` TG barriers), and dual-`kb` (`kb, kb+1`) upfront weight/scale loads across all 4 K-loops (NVFP4 & 8-bit P1/P2).
+  - `MoeHotNaMxfp8`: templated `moe_hot_na_mxfp8_tile<M_TILE, IS_MXFP8>` (`<16|32|64, true|false>`) and added `M_TILE == 64` software-pipelined 8-bit packet prefetch (`w_pref[16]` + `s_pref[16]` issued between Barrier 1 and `op_k128.run` in P1 & P2; exact `16.0 KiB` `Ink5Hot8BitTg` unchanged).
+  - `MoeQuantizeArena3In` Phase 2 & `MoeHotNaInt8Mirror`: vectorized Phase-2 `bfloat4` loads (`288` vec4s in 3 unrolled passes) + `char4` stores; marked `slot_i8_base`/`a_i8_base`/`h_i8_base` `device const int8_t*`.
+- **Correctness**: `0` warnings, `10/10` CTest, `67/67` MSL 4.1 PSOs (`maxTGEM = 26,640 B`), `344.77 MiB <= 350.00 MiB`, `0` NaNs; **ALL 7/7 replays `0.000000 ULP` self-deterministic** (`exact_m1`, `exact_m8`, `turbo_m29` bit-identical; benign 1-ULP `-ffast-math` dual-kb FMA hash shift on `exact_m29`/`turbo_m128_off`/`arena3_m128_off`/`arena3_m128_on` verified via exact 6-digit Tier-1 golden match `exact cos_tail=0.997005 kl_last=9.19e-05 argmax=89431`, `turbo cos_tail=0.996759 kl_last=2.09e-04 argmax=89431`, and improved `M=128` Arena 3 parity `v47_cos=0.980063 kl_last=3.45e-06 argmax=220/220`); lossless `--dspark` (`replays=0`, `acc=70.0%`).
+- **Measured Performance (`79109df` -> Exp #66 Stage-2 `exp66_full_cool`, 3-iter medians, `45.65s` wall — NEW ALL-TIME `4K` EXACT RECORD!)**:
+  - **`4K` Prefill (`exact`)**: `3,792.55 ->` **`3,859.97 tok/s`** (**`+1.78%`, `+67.4 tok/s`, `43.78 TFLOPS`, `[3856.44..3867.86]` — NEW ALL-TIME RECORD!**):
+    - `MoeHotLast4`: `29.97 -> 22.51 ms/2K` (**`-7.46 ms/2K` = `-14.9 ms/4K`, `-24.9%`!**)
+    - `MoeCold`: `7.95 -> 5.77 ms/2K` (**`-2.18 ms/2K` = `-4.4 ms/4K`, `-27.4%`!**)
+    - `MoeMedium`: `2.96 -> 2.47 ms/2K` (**`-0.49 ms/2K` = `-1.0 ms/4K`, `-16.6%`!**)
+  - **`4K` Prefill (`turbo std` & `Arena 3`)**: Sustained back-to-back GPU thermal throttling shifted untouched kernels `+3.35% / +3.64%` (`AttnSwa 64.88->67.05` / `65.37->67.75`), masking raw totals (`3,763.48` / `4,550.66`), yet **every single Exp #66 kernel still beat baseline RAW**:
+    - `turbo std`: `MoeHotLast4 22.43->21.26 ms` (`-1.86 ms` clock-norm), `MoeCold 7.38->5.75 ms` (`-1.81 ms` norm), `MoeMedium 3.20->2.79 ms` (`-0.51 ms` norm) = **`-4.18 ms/2K` (`-8.4 ms/4K`) direct kernel win**.
+    - `Arena 3`: `MoeHotLast4 22.70->22.17 ms` (`-1.31 ms` norm), `MoeCold 7.54->5.96 ms` (`-1.78 ms` norm), `MoeMedium 3.25->2.81 ms` (`-0.54 ms` norm) = **`-3.63 ms/2K` (`-7.3 ms/4K`) direct kernel win**.
+  - **All Other Workloads Held**: `b1_exact 67.23 (+0.87%)`, `b1_turbo StageSum 14.56->14.40 ms`, `b16_exact StageSum 29.56->29.55 ms`, `b16_turbo StageSum 24.70->24.55 ms`, `dspark_turbo 123.70` (`replays=0`).
+
+
 
 
 
