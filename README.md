@@ -164,7 +164,7 @@ Run from the repository root, because `--shader-dir` defaults to `shaders` and `
     --host 127.0.0.1 --port 8080
 ```
 
-Useful flags: `--dspark/--no-dspark` (on by default), `--kv-format t1|bf16`, `--radix-gb <N>`, `--max-batch <N>`, `--prefill-int8-mirror`, `--ane-vit-dir <dir>`, and `--mock-engine` (CPU protocol smoke test, no GPU required). Run `octoling --help` for the full list.
+Useful flags: `--lora <path.gguf>` and `--lora-scale <float>` (runtime GGUF LoRA adapter targeting `token_embd`, `attn_output`, and `ffn_down_exps`, zero overhead when unset), `--dspark/--no-dspark` (on by default), `--kv-format t1|bf16`, `--radix-gb <N>`, `--max-batch <N>`, `--prefill-int8-mirror`, `--ane-vit-dir <dir>`, and `--mock-engine` (CPU protocol smoke test, no GPU required). Run `octoling --help` for the full list.
 
 Smoke test:
 
@@ -230,6 +230,7 @@ $B --mode decode  --model $M --profile turbo-safe --batch 1               # B=1 
 $B --mode decode  --model $M --profile turbo-safe --batch 1 --dspark      # lossless DSpark
 $B --mode decode  --model $M --profile turbo-safe --batch 16              # B=16 aggregate
 $B --mode prefill --model $M --profile turbo-safe --prompt-len 4096 --chunk 2048 --prefill-int8-mirror
+$B --mode golden-dump --model $M --lora model/Inkling-2-Mini-Uncensored-LoRA.gguf --lora-scale 1.0 --out bench_out/lora
 $B --mode eval-suite --model $M --out bench_out/eval.json                 # full correctness + perf suite
 ```
 

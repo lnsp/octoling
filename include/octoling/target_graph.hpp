@@ -16,6 +16,8 @@
 
 namespace octoling {
 
+class LoraAdapter;
+
 // -----------------------------------------------------------------------------
 // Static Scratchpad Budget (Hard Pillar 4 Ceiling: <= 350 MiB @ 1M Context)
 // -----------------------------------------------------------------------------
@@ -185,6 +187,13 @@ enum class KernelId : uint32_t {
     DSparkMarkovRnnStep,
     DSparkTop32kHeadW4,
     DSparkFull201kHead,
+
+    // Runtime GGUF LoRA Adapter (Safe Library, 6th parallel compile unit; 0% no-LoRA overhead)
+    LoraEmbedLookupNorm,
+    LoraWoAdd,
+    LoraMoeDownDecodeAdd,
+    LoraMoeDownBatchedProj,
+    LoraMoeDownBatchedAdd,
 
     Count
 };
@@ -489,6 +498,9 @@ public:
         cfg_.va_layer_descriptors = va_layer_descriptors;
         cfg_.num_layer_descriptors = count;
     }
+    // Attach or detach an optional runtime GGUF LoRA adapter (nullptr = 0% overhead)
+    void set_lora(const LoraAdapter* lora) noexcept;
+    [[nodiscard]] const LoraAdapter* lora() const noexcept { return lora_; }
     [[nodiscard]] GPUAddress dspark_tap_buffer_va() const noexcept;
     [[nodiscard]] GPUAddress logits_buffer_va() const noexcept;
     [[nodiscard]] const SharedEvent& ring_fence_event() const noexcept { return ring_.fence_event(); }
@@ -514,6 +526,7 @@ private:
     CommandQueue* queue_ = nullptr;
     const PipelineRegistry* registry_ = nullptr;
     ResidencySet* residency_set_ = nullptr;
+    const LoraAdapter* lora_ = nullptr;
     TripleBufferedCommandRing ring_;
     MetalBuffer scratchpad_buf_;
     MetalBuffer descriptor_override_buf_; // Optional dynamic visit descriptors for N != 3

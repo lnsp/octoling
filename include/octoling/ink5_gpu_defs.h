@@ -471,4 +471,33 @@ typedef struct INK5_ALIGN(16) Ink5VisitArgs {
 } Ink5VisitArgs;
 INK5_STATIC_ASSERT(sizeof(Ink5VisitArgs) == 256, "Ink5VisitArgs must be 256 B");
 
+// =============================================================================
+// 6. Runtime GGUF LoRA Adapter Descriptors (Bound at buffer(6) ONLY when active)
+//    Zero changes to existing descriptors -> 0% no-LoRA overhead!
+// =============================================================================
+#define INK5_LORA_MAX_RANK              64u
+
+typedef struct INK5_ALIGN(16) Ink5LoraLayerDesc {
+    INK5_GPU_CPTR va_wo_a;                      // FP32 [wo_rank, 3072] (0 if absent)
+    INK5_GPU_CPTR va_wo_b;                      // FP32 [2304, wo_rank] (0 if absent)
+    INK5_GPU_CPTR va_moe_down_a;                // FP32 [128, moe_down_rank, 1152] (0 if absent)
+    INK5_GPU_CPTR va_moe_down_b;                // FP32 [128, 2304, moe_down_rank] (0 if absent)
+    uint32_t      wo_rank;                      // 0 if absent, else 1..64
+    uint32_t      moe_down_rank;                // 0 if absent, else 1..64
+    float         wo_scale;                     // user_scale * (alpha / wo_rank)
+    float         moe_down_scale;               // user_scale * (alpha / moe_down_rank)
+} Ink5LoraLayerDesc;
+INK5_STATIC_ASSERT(sizeof(Ink5LoraLayerDesc) == 48, "Ink5LoraLayerDesc must be 48 B");
+
+typedef struct INK5_ALIGN(16) Ink5LoraDescriptor {
+    INK5_GPU_CPTR     va_emb_a;                 // FP32 [201024, emb_rank] (0 if absent)
+    INK5_GPU_CPTR     va_emb_b;                 // FP32 [2304, emb_rank] (0 if absent)
+    uint32_t          emb_rank;                 // 0 if absent, else 1..64
+    float             emb_scale;                // user_scale * (alpha / emb_rank)
+    uint32_t          max_moe_rank;             // max(moe_down_rank) across layers (stride for lora_z)
+    uint32_t          reserved;                 // 0
+    Ink5LoraLayerDesc layers[INK5_N_PHYSICAL_LAYERS]; // 24 * 48 = 1152 B
+} Ink5LoraDescriptor;
+INK5_STATIC_ASSERT(sizeof(Ink5LoraDescriptor) == 1184, "Ink5LoraDescriptor must be 1184 B");
+
 #endif // OCTOLING_INK5_GPU_DEFS_H

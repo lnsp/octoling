@@ -18,6 +18,7 @@
 
 #if defined(OCTOLING_HAS_ENGINE)
 #include "octoling/dspark_loop.hpp"
+#include "octoling/lora_adapter.hpp"
 #include "octoling/target_graph.hpp"
 #endif
 
@@ -84,6 +85,8 @@ enum class BenchMode : uint8_t {
 struct BenchOptions {
     BenchMode mode = BenchMode::None;
     std::filesystem::path model_path;
+    std::filesystem::path lora_path;
+    float lora_scale = 1.0f;
     std::filesystem::path model_exact = "weights/inkling2_exact.ink5";
     std::filesystem::path model_turbo = "weights/inkling2_turbo_safe.ink5";
     std::filesystem::path model_arena3 = "weights/inkling2_turbo_arena3.ink5";
@@ -134,6 +137,8 @@ void print_usage(const char* argv0) {
         << "  eval-suite    Single-process full/quick correctness + benchmark + stage-profile suite\n\n"
         << "Common Options:\n"
         << "  --model <path.ink5>          Path to .ink5 weight container\n"
+        << "  --lora <path.gguf>           Optional runtime GGUF LoRA adapter\n"
+        << "  --lora-scale <float>         LoRA strength multiplier (default: 1.0)\n"
         << "  --profile exact|turbo-safe   Precision profile (default: turbo-safe)\n"
         << "  --prefill-int8-mirror        Enable Arena 3 calibrated row-wide INT8 prefill mirror\n"
         << "  --kv-format t1|bf16          KV format (default: t1)\n"
@@ -217,6 +222,21 @@ bool parse_args(int argc, char** argv, BenchOptions& opts) {
             auto v = req(i, arg);
             if (!v) return false;
             opts.model_path = *v;
+        } else if (arg == "--lora") {
+            auto v = req(i, arg);
+            if (!v) return false;
+            opts.lora_path = *v;
+        } else if (arg == "--lora-scale") {
+            auto v = req(i, arg);
+            if (!v) return false;
+            std::string tmp(*v);
+            char* end = nullptr;
+            const float val = std::strtof(tmp.c_str(), &end);
+            if (end == tmp.c_str() || *end != '\0' || !std::isfinite(val)) {
+                std::cerr << "Error: invalid value '" << *v << "' for --lora-scale\n";
+                return false;
+            }
+            opts.lora_scale = val;
         } else if (arg == "--model-exact") {
             auto v = req(i, arg);
             if (!v) return false;
@@ -484,6 +504,7 @@ struct LiveMetalBenchContext {
     std::optional<octoling::Top32kTable> top32k_table;
     octoling::PipelineRegistry registry;
     octoling::TargetGraph target_graph;
+    std::optional<octoling::LoraAdapter> lora_adapter;
     octoling::DSparkDraftLoop dspark_loop;
     bool dspark_ready = false;
     uint64_t next_target_ev = 0;
@@ -597,6 +618,15 @@ struct LiveMetalBenchContext {
         auto tg = octoling::TargetGraph::create(ctx->device, ctx->queue, ctx->registry, tg_cfg, &ctx->rs);
         if (!tg.has_value()) return std::unexpected(tg.error());
         ctx->target_graph = std::move(*tg);
+
+        if (!opts.lora_path.empty()) {
+            auto lora = octoling::LoraAdapter::load(
+                ctx->device, opts.lora_path, opts.lora_scale, max_chunk_tokens);
+            if (!lora.has_value()) return std::unexpected(lora.error());
+            ctx->lora_adapter = std::move(*lora);
+            ctx->target_graph.set_lora(&*ctx->lora_adapter);
+            std::cout << "[octoling_bench] Loaded " << ctx->lora_adapter->summary() << "\n";
+        }
 
         if (opts.dspark && !opts.varloop_research &&
             opts.varloop_passes == octoling::ModelConfig::default_loop_passes) {

@@ -85,6 +85,13 @@ constexpr std::array<KernelSpec, static_cast<size_t>(KernelId::Count)> kKernelSp
     {KernelId::DSparkMarkovRnnStep,      "inkling_dspark_markov_rnn_step",      false, {0, 0, 0}},
     {KernelId::DSparkTop32kHeadW4,       "inkling_dspark_top32k_head_w4",       false, {0, 0, 0}},
     {KernelId::DSparkFull201kHead,       "inkling_dspark_full201k_head",        false, {0, 0, 0}},
+
+    // --- Runtime GGUF LoRA Adapter (Safe Library, 6th parallel compile unit) ---
+    {KernelId::LoraEmbedLookupNorm,      "inkling_lora_embed_lookup_norm",      true,  {0, 0, 0}},
+    {KernelId::LoraWoAdd,                "inkling_lora_wo_add",                 true,  {0, 0, 0}},
+    {KernelId::LoraMoeDownDecodeAdd,     "inkling_lora_moe_down_decode_add",    true,  {0, 0, 0}},
+    {KernelId::LoraMoeDownBatchedProj,   "inkling_lora_moe_down_batched_proj",  true,  {0, 0, 0}},
+    {KernelId::LoraMoeDownBatchedAdd,    "inkling_lora_moe_down_batched_add",   true,  {0, 0, 0}},
 }};
 
 static_assert(kKernelSpecs.size() == static_cast<size_t>(KernelId::Count));
@@ -428,9 +435,10 @@ Result<PipelineRegistry> PipelineRegistry::compile_from_directory(
         std::filesystem::path path;
         bool is_safe;
     };
-    const std::array<FileUnit, 5> file_units = {{
+    const std::array<FileUnit, 6> file_units = {{
         {"inkling_safe",   root / "safe" / "inkling_safe.metal",       true},
         {"inkling_attn",   root / "attention" / "inkling_attn.metal",  true},
+        {"inkling_lora",   root / "lora" / "inkling_lora.metal",       true},
         {"inkling_dense",  root / "gemm" / "inkling_dense.metal",      false},
         {"inkling_moe",    root / "gemm" / "inkling_moe.metal",        false},
         {"inkling_dspark", root / "gemm" / "inkling_dspark.metal",     false},

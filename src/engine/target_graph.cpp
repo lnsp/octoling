@@ -1,5 +1,6 @@
 #include "octoling/target_graph.hpp"
 #include "octoling/ink5_gpu_defs.h"
+#include "octoling/lora_adapter.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -518,6 +519,16 @@ GPUAddress TargetGraph::logits_buffer_va() const noexcept {
     return scratchpad_buf_.valid() ? (scratchpad_buf_.gpu_address() + scratch_layout_.off_logits_fp32) : 0;
 }
 
+void TargetGraph::set_lora(const LoraAdapter* lora) noexcept {
+    lora_ = lora;
+    if (lora_ != nullptr && residency_set_ != nullptr && residency_set_->valid()) {
+        if (lora_->weights_buffer().valid()) residency_set_->add_buffer(lora_->weights_buffer());
+        if (lora_->desc_buffer().valid()) residency_set_->add_buffer(lora_->desc_buffer());
+        if (lora_->z_buffer().valid()) residency_set_->add_buffer(lora_->z_buffer());
+        residency_set_->commit();
+    }
+}
+
 bool TargetGraph::reconstruct_sconv_state(
     uint8_t* dst_sconv_state,
     const uint8_t* pre_verify_snapshot,
@@ -1015,7 +1026,14 @@ Result<TargetStepResult> TargetGraph::execute_step(
     slot->argument_table.set_address(input.va_vision_embeddings, 3);
     slot->argument_table.set_address(fuse_pre_attn ? cfg_.va_layer_descriptors : 0, 4);
     slot->argument_table.set_address(fuse_pre_attn ? (base_va + scratch_layout_.off_visit_args) : 0, 5);
-    dispatch_if_present(KernelId::EmbedLookupNorm, {M, 1, 1}, {256, 1, 1});
+    if (lora_ != nullptr) {
+        slot->argument_table.set_address(lora_->desc_va(), 6);
+        slot->argument_table.set_address(lora_->z_va(), 7);
+    }
+    const KernelId embed_k = (lora_ != nullptr && lora_->has_embed())
+                                 ? KernelId::LoraEmbedLookupNorm
+                                 : KernelId::EmbedLookupNorm;
+    dispatch_if_present(embed_k, {M, 1, 1}, {256, 1, 1});
     mark_stage(ProfileStage::Embed);
     emit_barrier();
 
@@ -1210,6 +1228,11 @@ Result<TargetStepResult> TargetGraph::execute_step(
         }
         mark_stage(ProfileStage::WoProj);
         emit_barrier();
+        if (lora_ != nullptr && lora_->has_wo(v.physical_layer_id)) {
+            dispatch_if_present(KernelId::LoraWoAdd, {M, 1u, 1u}, {256u, 1u, 1u});
+            mark_stage(ProfileStage::WoProj);
+            emit_barrier();
+        }
 
         // Post-W_O attn_sconv (fused into ResidualAddCommitAttn when single-tok/seq OR fuse_par_sconv_attn) -> post-attention residual update + pre-MLP AttnRes
         if (!fuse_sconv_res && !fuse_par_sconv_attn) {
@@ -1300,6 +1323,11 @@ Result<TargetStepResult> TargetGraph::execute_step(
                 mark_stage(v.is_nvfp4_experts ? ProfileStage::MoeC2bNvfp4 : ProfileStage::MoeC2bLast4);
                 emit_barrier();
             }
+            if (lora_ != nullptr && lora_->has_moe_down(v.physical_layer_id)) {
+                dispatch_if_present(KernelId::LoraMoeDownDecodeAdd, {M, 1u, 1u}, {256u, 1u, 1u});
+                mark_stage(ProfileStage::MoeSerialCombine);
+                emit_barrier();
+            }
         } else {
             // Bind [M, 8, 2304] BF16 per-slot output buffer at buffer(3) for atomic-free batched serial combine;
             // buffer(4)=0 signals Phase 1 quant inside MoeQuantizeArena3In (non-null = Phase 2 h_ff in-place quant).
@@ -1325,6 +1353,12 @@ Result<TargetStepResult> TargetGraph::execute_step(
                                          va_moe_plan + offsetof(MoePlanHeader, hot_dispatch), {128, 1, 1});
             mark_stage(hot_stage);
             emit_barrier();
+            const bool has_lora_moe = (lora_ != nullptr && lora_->has_moe_down(v.physical_layer_id));
+            if (has_lora_moe) {
+                dispatch_if_present(KernelId::LoraMoeDownBatchedProj, {M * ModelConfig::top_k, 1u, 1u}, {128u, 1u, 1u});
+                mark_stage(ProfileStage::MoeSerialCombine);
+                emit_barrier();
+            }
             if (use_a3_visit) {
                 // Arena 3 Phase 2: once-per-slot in-place INT8 pre-quant of Hot h_ff rows (Cold/Med rows untouched!)
                 slot->argument_table.set_address(base_va + scratch_layout_.off_moe_h_ff, 4);
@@ -1343,6 +1377,11 @@ Result<TargetStepResult> TargetGraph::execute_step(
             dispatch_if_present(KernelId::MoeBatchedSerialCombine, {18u, (M + 3u) / 4u, 1u}, {128, 1, 1});
             mark_stage(ProfileStage::MoeSerialCombine);
             emit_barrier();
+            if (has_lora_moe) {
+                dispatch_if_present(KernelId::LoraMoeDownBatchedAdd, {M, 1u, 1u}, {256u, 1u, 1u});
+                mark_stage(ProfileStage::MoeSerialCombine);
+                emit_barrier();
+            }
         }
         if (cap_router && cap_buf.valid()) {
             enc.barrier_stages(PipelineStage::Dispatch, PipelineStage::Blit, VisibilityOptions::Device);

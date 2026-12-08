@@ -20,6 +20,7 @@
 
 #if defined(OCTOLING_HAS_ENGINE)
 #include "octoling/dspark_loop.hpp"
+#include "octoling/lora_adapter.hpp"
 #include "octoling/target_graph.hpp"
 #endif
 
@@ -28,6 +29,7 @@
 #include <atomic>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
@@ -70,8 +72,26 @@ bool parse_uint(std::string_view sv, UInt& out, std::string_view flag_name) {
     return true;
 }
 
+bool parse_float(std::string_view sv, float& out, std::string_view flag_name) {
+    if (sv.empty()) {
+        std::cerr << "Error: missing value for " << flag_name << "\n";
+        return false;
+    }
+    std::string tmp(sv);
+    char* end = nullptr;
+    const float val = std::strtof(tmp.c_str(), &end);
+    if (end == tmp.c_str() || *end != '\0' || !std::isfinite(val)) {
+        std::cerr << "Error: invalid floating-point value '" << sv << "' for " << flag_name << "\n";
+        return false;
+    }
+    out = val;
+    return true;
+}
+
 struct DaemonOptions {
     std::filesystem::path model_path;
+    std::filesystem::path lora_path;
+    float lora_scale = 1.0f;
     std::filesystem::path tokenizer_dir = "model";
     octoling::PrecisionProfile profile = octoling::PrecisionProfile::TurboSafe;
     bool prefill_int8_mirror = false;
@@ -97,6 +117,8 @@ void print_usage(const char* argv0) {
         << "Usage: " << argv0 << " [options]\n\n"
         << "Options:\n"
         << "  --model <path.ink5>         Path to packed .ink5 weight container\n"
+        << "  --lora <path.gguf>          Optional runtime GGUF LoRA adapter (token_embd, attn_output, ffn_down_exps)\n"
+        << "  --lora-scale <float>        LoRA strength multiplier (default: 1.0)\n"
         << "  --tokenizer-dir <dir>       Directory with tiktoken/tokenizer.model & tokenizer_config.json (default: model)\n"
         << "  --profile exact|turbo-safe  Precision profile (default: turbo-safe)\n"
         << "  --prefill-int8-mirror       Enable Arena 3 calibrated row-wide INT8 prefill mirror (M >= 64)\n"
@@ -134,6 +156,13 @@ bool parse_args(int argc, char** argv, DaemonOptions& opts) {
             auto v = require_val(i, arg);
             if (!v) return false;
             opts.model_path = *v;
+        } else if (arg == "--lora") {
+            auto v = require_val(i, arg);
+            if (!v) return false;
+            opts.lora_path = *v;
+        } else if (arg == "--lora-scale") {
+            auto v = require_val(i, arg);
+            if (!v || !parse_float(*v, opts.lora_scale, arg)) return false;
         } else if (arg == "--tokenizer-dir") {
             auto v = require_val(i, arg);
             if (!v) return false;
@@ -830,6 +859,15 @@ public:
             device, eng->target_queue_, eng->registry_, tg_cfg, &residency_set);
         if (!tg_res.has_value()) return std::unexpected(tg_res.error());
         eng->target_graph_ = std::move(*tg_res);
+
+        if (!opts.lora_path.empty()) {
+            auto lora_res = octoling::LoraAdapter::load(
+                device, opts.lora_path, opts.lora_scale, tg_cfg.max_chunk_tokens);
+            if (!lora_res.has_value()) return std::unexpected(lora_res.error());
+            eng->lora_adapter_ = std::move(*lora_res);
+            eng->target_graph_.set_lora(&*eng->lora_adapter_);
+            std::cout << "[octoling] Loaded " << eng->lora_adapter_->summary() << "\n";
+        }
 
         if (opts.enable_dspark && !opts.varloop_research) {
             // Load exact packed Top-32k remap LUT directly from .ink5 so compact_id -> vocab_id
@@ -1712,6 +1750,7 @@ private:
     std::unordered_map<uint64_t, uint32_t> last_tap_seq_token_idx_;
     octoling::PipelineRegistry registry_;
     octoling::TargetGraph target_graph_;
+    std::optional<octoling::LoraAdapter> lora_adapter_;
     octoling::DSparkDraftLoop dspark_loop_;
     std::shared_ptr<octoling::KVCacheManager> kv_cache_;
     std::shared_ptr<KvSlotRegistry> kv_slots_;
@@ -1741,6 +1780,7 @@ int main(int argc, char** argv) {
               << ", retention target >= " << (therm_profile.target_retention * 100.0) << "%)\n"
               << "  Profile    : " << (opts.profile == octoling::PrecisionProfile::Exact ? "exact" : "turbo-safe")
               << (opts.prefill_int8_mirror ? " + Arena3 INT8 Prefill Mirror" : "") << "\n"
+              << (opts.lora_path.empty() ? "" : ("  LoRA       : " + opts.lora_path.string() + " (scale=" + std::to_string(opts.lora_scale) + ")\n"))
               << "  KV Format  : " << (opts.kv_format == octoling::KVFormat::T1_FP8K_INT8V ? "t1 (FP8-K + INT8-V)" : "bf16") << "\n"
               << "  Radix Pool : " << opts.radix_gb << " GiB unified RAM"
               << (opts.nvme_cache_dir.empty() ? "" : (" (NVMe snapshot: " + opts.nvme_cache_dir.string() + ")")) << "\n"
