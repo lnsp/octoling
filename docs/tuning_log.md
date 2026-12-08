@@ -1838,6 +1838,26 @@ Profiled (`StageSum` avg per 1024-token chunk): `exact` `1,508.8 ms/chunk` (`wal
   - **`B=16 Decode (exact / turbo-safe)`**: `614.55 ->` **`616.24 tok/s`** (`+0.27%`) | `754.08 ->` **`755.25 tok/s`** (`+0.16%`) — **2 NEW RECORDS!**
   - **`B=1 Plain & --dspark` (ALL UP)**: `b1_exact 67.21 -> 67.27` (`+0.09%`), `b1_turbo 83.98 -> 84.18` (`+0.24%`), `dspark_exact 103.36 -> 103.49` (`+0.13%`), `dspark_turbo 124.40 -> 124.49` (`+0.07%`).
 
+---
+
+### Exp #74 — **KEEP** (`Software-Pipelined K=128 LmHeadInt8G64NA Prefetch; Dropped Flat 4.5 KiB LmHead & Regressing WoDecode/QkvgDecode Unrolls`)
+- **Base Commit**: `7b61728` (LoRA-verified `main` on `/tmp/octoling-impl`)
+- **Changes (`shaders/gemm/inkling_dense.metal` ONLY)**:
+  - **Kept (`ink5_lm_head_int8g64_na_tile_k128_m`)**: Software-pipelined `char4 w0_pref[8], w1_pref[8]` and `half s0_pref[8], s1_pref[8]` DRAM loads for the next `K=128` INT8-g64 packet pair across `op.run` inside `inkling_lm_head_int8g64_na` (`0.000000 ULP`, `16.0 KiB` TGEM unchanged).
+  - **Dropped (Modular Ablation)**:
+    - `WoDecode` quad-kb `kb += 4` (`ink5_gemv_16row_{bf16,int8g64}_core`) regressed `WoProj` by `+0.02..+0.03 ms` (`1.70 -> 1.72 ms` `b1_exact`, `1.12 -> 1.15 ms` `b1_turbo`) from higher GPR pressure.
+    - `QkvgDecode` dual-kb `kb += 2` (`ink5_gemv_32row_{bf16,int8g64}_core`) was flat (`3.43 -> 3.43 ms` `b1_exact`, `1.88 -> 1.86 ms` `b1_turbo`).
+    - `4.5 KiB` `7`-TG/core `LmHeadBf16/Int8G64` was flat `0.00 ms` (`1.59 -> 1.58 ms` `b1_exact`, `0.81 -> 0.81 ms` `b1_turbo`; already DRAM-BW saturated at `1,571` TGs).
+- **Correctness Gate (Stage-2 `full`)**: **100% PASS**
+  - `72/72` MSL 4.1 PSOs (`compile=0.57s`, `maxTGEM=26,640 B <= 32 KiB`, `344.77 MiB <= 350 MiB`), `11/11` CTest PASS, `0` warnings.
+  - **ALL 7/7 replays `0.000000 ULP` BIT-IDENTICAL**: `exact_m1=83ae2c02672ba3fa`, `exact_m8=52fae28ee31c697a`, `exact_m29=b964b99886fd1f15`, `turbo_m29=41c4115f59bdf9ed`, `turbo_m128_off=6786fd2661409ff1`, `arena3_m128_off=6786fd2661409ff1`, `arena3_m128_on=f0ad7e3344c10062`.
+  - `M=128` Arena 3 parity & `M=29` Tier-1 golden identical; lossless `--dspark` (`replays=0`, `acc=70.0%`).
+- **Performance (Cool Stage-2 `exp74_full` & Isolated `exp74_clean_full`, 0 Touches to Any Other Kernel!)**:
+  - **`B=16 Decode (turbo-safe)`**: `755.25 ->` **`762.01 tok/s`** (**`+0.90%`**, `LmHead 1.16 -> 0.96 ms`, **`-17.2%`**, even `759.35` / `0.97 ms` while thermally warm!) — **NEW RECORD!**
+  - **`B=1 --dspark (turbo-safe, fib)`**: `124.49 ->` **`125.22 tok/s`** (**`+0.59%`**, peak `126.10`, `LmHead 1.01 -> 0.85 ms`, **`-15.8%`**, `wall 389.4 -> 388.7 ms`, `replays=0`) — **NEW RECORD!**
+  - **All other workloads (`B=1`, `B=16 exact`, `4K`)**: kernel completely untouched -> `0%` regression.
+
+
 
 
 

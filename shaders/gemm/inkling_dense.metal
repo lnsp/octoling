@@ -2386,33 +2386,67 @@ inline void ink5_lm_head_int8g64_na_tile_k128_m(
     }
 
     const uint64_t n_pkt_base = uint64_t(n_blk) * uint64_t(k_blks);
-    for (ushort kb = 0u; kb < k_blks; kb += 2u) {
-        // Dequantize 2 consecutive 64x64 INT8-g64 packets -> tg.b_bf16 [64, 128] (exact 16 KiB!)
-        device const uchar* pkt0  = W_pkts + (n_pkt_base + uint64_t(kb)) * uint64_t(INK5_INT8_G64_PKT_BYTES);
+    char4 w0_pref[8], w1_pref[8];
+    half  s0_pref[8], s1_pref[8];
+    {
+        device const uchar* pkt0  = W_pkts + n_pkt_base * uint64_t(INK5_INT8_G64_PKT_BYTES);
         device const uchar* pkt1  = pkt0 + uint64_t(INK5_INT8_G64_PKT_BYTES);
         device const char4* w0_c4 = reinterpret_cast<device const char4*>(pkt0);
         device const half*  sc0   = reinterpret_cast<device const half*>(pkt0 + 4096u);
         device const char4* w1_c4 = reinterpret_cast<device const char4*>(pkt1);
         device const half*  sc1   = reinterpret_cast<device const half*>(pkt1 + 4096u);
+        #pragma unroll
+        for (ushort it = 0u; it < 8u; ++it) {
+            const ushort idx = tid + it * 128u;
+            const ushort ln  = idx >> 4;
+            w0_pref[it] = w0_c4[idx];
+            s0_pref[it] = sc0[ln];
+            w1_pref[it] = w1_c4[idx];
+            s1_pref[it] = sc1[ln];
+        }
+    }
 
-        for (ushort idx = tid; idx < 1024u; idx += 128u) {
-            const ushort ln = idx >> 4;         // 0..63
-            const ushort lk = (idx & 15u) << 2; // 0,4..60
+    for (ushort kb = 0u; kb < k_blks; kb += 2u) {
+        // Dequantize prefetched 2 consecutive 64x64 INT8-g64 packets -> tg.b_bf16 [64, 128] (exact 16 KiB!)
+        #pragma unroll
+        for (ushort it = 0u; it < 8u; ++it) {
+            const ushort idx = tid + it * 128u;
+            const ushort ln  = idx >> 4;         // 0..63
+            const ushort lk  = (idx & 15u) << 2; // 0,4..60
 
-            const float s0 = float(sc0[ln]);
-            const char4 c0 = w0_c4[idx];
+            const float s0 = float(s0_pref[it]);
+            const char4 c0 = w0_pref[it];
             *reinterpret_cast<threadgroup bfloat4*>(tg.b_bf16 + ln * 128u + lk) =
                 bfloat4(bfloat(float(c0.x) * s0), bfloat(float(c0.y) * s0),
                         bfloat(float(c0.z) * s0), bfloat(float(c0.w) * s0));
 
-            const float s1 = float(sc1[ln]);
-            const char4 c1 = w1_c4[idx];
+            const float s1 = float(s1_pref[it]);
+            const char4 c1 = w1_pref[it];
             *reinterpret_cast<threadgroup bfloat4*>(tg.b_bf16 + ln * 128u + 64u + lk) =
                 bfloat4(bfloat(float(c1.x) * s1), bfloat(float(c1.y) * s1),
                         bfloat(float(c1.z) * s1), bfloat(float(c1.w) * s1));
         }
 
         threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        // Software-pipeline next K=128 packet pair DRAM loads across NA op.run (0.000000 ULP!)
+        if (kb + 2u < k_blks) {
+            device const uchar* pkt0  = W_pkts + (n_pkt_base + uint64_t(kb + 2u)) * uint64_t(INK5_INT8_G64_PKT_BYTES);
+            device const uchar* pkt1  = pkt0 + uint64_t(INK5_INT8_G64_PKT_BYTES);
+            device const char4* w0_c4 = reinterpret_cast<device const char4*>(pkt0);
+            device const half*  sc0   = reinterpret_cast<device const half*>(pkt0 + 4096u);
+            device const char4* w1_c4 = reinterpret_cast<device const char4*>(pkt1);
+            device const half*  sc1   = reinterpret_cast<device const half*>(pkt1 + 4096u);
+            #pragma unroll
+            for (ushort it = 0u; it < 8u; ++it) {
+                const ushort idx = tid + it * 128u;
+                const ushort ln  = idx >> 4;
+                w0_pref[it] = w0_c4[idx];
+                s0_pref[it] = sc0[ln];
+                w1_pref[it] = w1_c4[idx];
+                s1_pref[it] = sc1[ln];
+            }
+        }
 
         // Zero-copy device bfloat A directly from SLC x threadgroup bfloat B -> FP32 NA accumulate!
         TA_Dev tA_dev(
