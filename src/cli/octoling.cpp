@@ -864,7 +864,7 @@ public:
                 auto drnn = device.alloc_buffer(
                     total_rnn_bytes, octoling::BufferStorageMode::Shared, true, "dspark_rnn");
                 auto dpbuf = device.alloc_buffer(
-                    octoling::align_up(kDSparkPrefillSlotStride * kDSparkPrefillChunk, octoling::kPageSize),
+                    octoling::align_up(2ULL * kDSparkPrefillSlotStride * kDSparkPrefillChunk, octoling::kPageSize),
                     octoling::BufferStorageMode::Shared, true, "dspark_prefill_work");
                 auto dpring = device.create_command_ring(2, 8, "dspark_prefill_ring");
                 if (dkv.has_value() && drnn.has_value() && dpbuf.has_value() && dpring.has_value()) {
@@ -1212,6 +1212,9 @@ public:
             tg_in.golden_dump = &pass_capture;
         }
 
+        if (!run_dspark_verify && dspark_ready_) {
+            (void)dspark_prefill_ring_.wait_all(5000);
+        }
         const uint64_t next_ev_val = ++last_target_event_val_;
         auto step_res = target_graph_.execute_step(tg_in, &target_done_event_, next_ev_val);
         if (!step_res.has_value()) {
@@ -1377,13 +1380,16 @@ public:
                     ensure_dspark_slab_owner(i, d.sequence_id);
                     const octoling::GPUAddress dkv_va =
                         dspark_kv_buf_.gpu_address() + static_cast<uint64_t>(i) * dspark_kv_slot_stride_;
+                    const bool async_ctx_kv = (batch.decodes.size() == 1 && batch.prefills.empty());
                     (void)prefill_dspark_ctx_kv(
                         step_res->va_dspark_taps,
                         static_cast<uint32_t>(token_ids.size()),
                         decode_first_tok_idx[i],
                         dkv_va,
                         d.kv_pos,
-                        so.accepted_draft_count);
+                        so.accepted_draft_count,
+                        async_ctx_kv ? &target_done_event_ : nullptr,
+                        async_ctx_kv ? &last_target_event_val_ : nullptr);
                 }
             } else {
                 const auto tok = sample_row(
@@ -1433,13 +1439,16 @@ public:
                             ensure_dspark_slab_owner(i, d.sequence_id);
                             const octoling::GPUAddress dkv_va =
                                 dspark_kv_buf_.gpu_address() + static_cast<uint64_t>(i) * dspark_kv_slot_stride_;
+                            const bool async_ctx_kv = (batch.decodes.size() == 1 && batch.prefills.empty());
                             (void)prefill_dspark_ctx_kv(
                                 step_res->va_dspark_taps,
                                 static_cast<uint32_t>(token_ids.size()),
                                 decode_first_tok_idx[i],
                                 dkv_va,
                                 d.kv_pos,
-                                acc);
+                                acc,
+                                async_ctx_kv ? &target_done_event_ : nullptr,
+                                async_ctx_kv ? &last_target_event_val_ : nullptr);
                         }
                         continue;
                     }
@@ -1546,7 +1555,9 @@ private:
         uint32_t tap_base_offset,
         octoling::GPUAddress dspark_kv_slot_va,
         uint32_t start_pos,
-        uint32_t count)
+        uint32_t count,
+        octoling::SharedEvent* async_signal_ev = nullptr,
+        uint64_t* io_ev_val = nullptr)
     {
         if (!dspark_ready_ || count == 0 || va_target_taps == 0 || dspark_kv_slot_va == 0) {
             return {};
@@ -1593,6 +1604,11 @@ private:
             if (!slot_res.has_value()) return std::unexpected(slot_res.error());
             auto* slot = *slot_res;
 
+            const size_t ring_off =
+                (slot->index & 1u) * (static_cast<size_t>(kDSparkPrefillChunk) * kDSparkPrefillSlotStride);
+            uint8_t* ring_cpu = base_cpu + ring_off;
+            const octoling::GPUAddress ring_va = base_va + ring_off;
+
             auto enc_res = slot->command_buffer.compute_encoder();
             if (!enc_res.has_value()) return std::unexpected(enc_res.error());
             auto& enc = *enc_res;
@@ -1601,12 +1617,13 @@ private:
             slot->argument_table.set_address(global_desc_buf_.gpu_address(), 0);
             slot->argument_table.set_address(va_target_taps, 1);
 
+            enc.set_pipeline(*pso_fuse);
             for (uint32_t t = 0; t < n; ++t) {
                 const uint32_t pos = start_pos + done + t;
                 const uint32_t tap_off = tap_base_offset + done + t;
                 const size_t slot_byte_off = static_cast<size_t>(t) * kDSparkPrefillSlotStride;
-                uint8_t* slot_cpu = base_cpu + slot_byte_off;
-                const octoling::GPUAddress va_work = base_va + slot_byte_off;
+                uint8_t* slot_cpu = ring_cpu + slot_byte_off;
+                const octoling::GPUAddress va_work = ring_va + slot_byte_off;
                 const octoling::GPUAddress va_params0 = va_work + kDSparkPrefillSlotWorkBytes;
 
                 DSparkSeqMetaBlockLocal meta{};
@@ -1625,7 +1642,7 @@ private:
                         .layer_idx = layer,
                         .logits_stride = 0u,
                         .need_full_201k = 0u,
-                        .reserved = {0u, tap_stride, tap_off},
+                        .reserved = {1u, tap_stride, tap_off},
                         .va_kv_base = dspark_kv_slot_va,
                         .va_rnn_state = 0u,
                         .reserved_va = {0u, 0u},
@@ -1636,21 +1653,31 @@ private:
                 slot->argument_table.set_address(va_work, 3);
                 slot->argument_table.set_address(va_work, 4);
                 slot->argument_table.set_address(va_params0, 5);
-                enc.set_pipeline(*pso_fuse);
                 enc.dispatch_threadgroups({1, 1, 1}, {256, 1, 1});
-                enc.barrier(octoling::VisibilityOptions::Device);
+            }
 
-                enc.set_pipeline(*pso_qkv);
+            enc.barrier(octoling::VisibilityOptions::Device);
+
+            enc.set_pipeline(*pso_qkv);
+            for (uint32_t t = 0; t < n; ++t) {
+                const size_t slot_byte_off = static_cast<size_t>(t) * kDSparkPrefillSlotStride;
+                const octoling::GPUAddress va_work = ring_va + slot_byte_off;
+                const octoling::GPUAddress va_params0 = va_work + kDSparkPrefillSlotWorkBytes;
+                slot->argument_table.set_address(va_work, 2);
+                slot->argument_table.set_address(va_work, 3);
+                slot->argument_table.set_address(va_work, 4);
                 for (uint32_t layer = 0; layer < octoling::MtpConfig::n_layers; ++layer) {
                     slot->argument_table.set_address(va_params0 + layer * sizeof(DSparkLayerParamsLocal), 5);
-                    enc.dispatch_threadgroups({56, 1, 1}, {128, 1, 1});
-                    enc.barrier(octoling::VisibilityOptions::Device);
+                    enc.dispatch_threadgroups({16, 1, 1}, {128, 1, 1});
                 }
             }
 
             enc.end_encoding();
             const uint64_t sig = dspark_prefill_ring_.end_and_submit(target_queue_, *slot);
-            if (!dspark_prefill_ring_.fence_event().wait_until_signaled(sig, 5000)) {
+            if (async_signal_ev != nullptr && io_ev_val != nullptr && count <= kDSparkPrefillChunk) {
+                const uint64_t next_ev = ++(*io_ev_val);
+                target_queue_.signal_event(*async_signal_ev, next_ev);
+            } else if (!dspark_prefill_ring_.fence_event().wait_until_signaled(sig, 5000)) {
                 return octoling::make_error(
                     octoling::ErrorCode::Timeout, "DSpark context KV prefill timed out");
             }

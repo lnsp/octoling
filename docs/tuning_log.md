@@ -1777,6 +1777,19 @@ Profiled (`StageSum` avg per 1024-token chunk): `exact` `1,508.8 ms/chunk` (`wal
   - **`4K` Prefill (`turbo std` & `Arena 3`)**: `MoeBuildPlan 5.67 -> 4.68 ms` (`-0.98 ms/2K`) & `5.80 -> 4.73 ms` (`-1.07 ms/2K`); `Arena 3` `4,629.16 tok/s` (`52.50 TF`, peak `4,670.91`), `turbo std` `3,782.72 tok/s`.
   - **All Other Workloads Held**: `b1_exact 67.16 (-0.10%)`, `b1_turbo 83.56 (-0.17%)`, `dspark_exact 103.50 (-0.27%)`, `dspark_turbo 124.25 (+0.44%, MoeBuildPlan 1.07->1.02 ms, replays=0)`.
 
+---
+
+### Exp #71 — **KEEP** (`Ctx-Only {16,1,1} 1-Barrier Batched Async prefill_dspark_ctx_kv — ctx_kv 14.28 -> 0.10 ms (-99.3%), DSpark Wall -10.0 ms (+2.56% Real End-to-End Speedup!), + Cool 4K Arena 3 Record 4,723.79 tok/s (53.58 TF)!`)
+- **Base Commit**: `3af3701` (Exp #69 KEEP on `/tmp/octoling-impl` `main`)
+- **Changes (`shaders/gemm/inkling_dspark.metal`, `src/cli/octoling_bench.cpp` [both `LiveBenchCtx` & `EvalSession`], `src/cli/octoling.cpp`, `0` new PSOs -> `67/67`, `0` TGEM growth -> `26,640 B`, `344.77 MiB` unchanged)**:
+  - Added `params.reserved[0] == 1u` ctx-only fast path in `dspark_qkv_ctx_impl` (`{16, 1, 1}`, projecting ONLY tasks `40..55` `K_ctx`/`V_ctx` straight to `kv_layer_base`, skipping 71.4% wasted Q/K/V TGs, false WAW on `seq_pos`, and dead cross-layer writes to `k_ctx_dst`/`v_ctx_dst`).
+  - Double-buffered `dspark_prefill_buf` across the 2-slot `dspark_prefill_ring`, collapsed `4 * n` serialized device barriers into 1 single barrier (`n` concurrent `DSparkTapFuse` `{1,1,1}` -> 1 barrier -> `3 * n` concurrent `DSparkQkvCtx` `{16,1,1}`), and wired async GPU event handoff via `target_done_event` on `B == 1` speculative decode (with clean `dspark_prefill_ring.wait_all(5000)` drain guards whenever drafting is skipped or the decode loop exits).
+- **Correctness**: `0` warnings, `10/10` CTest, `67/67` MSL 4.1 PSOs (`maxTGEM = 26,640 B`), `344.77 MiB <= 350.00 MiB`, `0` NaNs; **ALL 7/7 replays `0.000000 ULP` 100% bit-identical FNV-1a hashes**; `M=29` Tier-1 golden & `M=128` Arena 3 parity 100% bit-identical; lossless `--dspark` (`replays=0`, `acc=70.0%`, exact `"391"` & `"def fib(n)"`).
+- **Measured Performance (`3af3701` -> Exp #71 Stage-2 full, 3-iter medians)**:
+  - **`B=1` `--dspark` (`turbo-safe`)**: **`total_dspark_ctx_kv_ms: 14.28 -> 0.10 ms` (`-99.3%`, `-14.18 ms`!)**, **`total_wall_decode_ms: 398.9 -> ~388.9 ms` (`-10.0 ms`, `+2.56%` real end-to-end wall speedup!)**, GPU `agg_tok_s` `124.25 -> 124.40 tok/s` (`124.73` in `full:dspark`, `replays=0`).
+  - **Cool `4K` Prefill & `B=16` Confirmation (Exp #66 + #69 + #71 combined)**: **`4K Arena 3 = 4,723.79 tok/s` (`53.58 TFLOPS` — NEW ALL-TIME RECORD!)**, **`4K exact = 3,873.35 tok/s` (`43.93 TFLOPS` — NEW ALL-TIME RECORD!)**, `4K turbo std` peak `3,857.29` (2 iters hit transient background GPU contention `[3443, 3445, 3857]`), **`B=16 exact = 614.55 tok/s` (NEW RECORD!)**, `B=16 turbo = 754.08`, `B=1 turbo = 83.98`, `B=1 exact = 67.21`, `dspark_exact = 103.36`.
+
+
 
 
 

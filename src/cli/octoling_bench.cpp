@@ -629,7 +629,7 @@ struct LiveMetalBenchContext {
                 octoling::BufferStorageMode::Shared, true, "bench_dspark_rnn");
             if (!drnn.has_value()) return std::unexpected(drnn.error());
             auto dpbuf = ctx->device.alloc_buffer(
-                octoling::align_up(kDSparkPrefillSlotStride * kDSparkPrefillChunk, octoling::kPageSize),
+                octoling::align_up(2ULL * kDSparkPrefillSlotStride * kDSparkPrefillChunk, octoling::kPageSize),
                 octoling::BufferStorageMode::Shared, true, "bench_dspark_prefill_work");
             if (!dpbuf.has_value()) return std::unexpected(dpbuf.error());
             auto dpring = ctx->device.create_command_ring(2, 8, "bench_dspark_prefill_ring");
@@ -662,7 +662,9 @@ struct LiveMetalBenchContext {
         uint32_t tap_base_offset,
         octoling::GPUAddress dspark_kv_slot_va,
         uint32_t start_pos,
-        uint32_t count)
+        uint32_t count,
+        octoling::SharedEvent* async_signal_ev = nullptr,
+        uint64_t* io_ev_val = nullptr)
     {
         if (!dspark_ready || count == 0 || va_target_taps == 0 || dspark_kv_slot_va == 0) {
             return {};
@@ -710,6 +712,11 @@ struct LiveMetalBenchContext {
             if (!slot_res.has_value()) return std::unexpected(slot_res.error());
             auto* slot = *slot_res;
 
+            const size_t ring_off =
+                (slot->index & 1u) * (static_cast<size_t>(kDSparkPrefillChunk) * kDSparkPrefillSlotStride);
+            uint8_t* ring_cpu = base_cpu + ring_off;
+            const octoling::GPUAddress ring_va = base_va + ring_off;
+
             auto enc_res = slot->command_buffer.compute_encoder();
             if (!enc_res.has_value()) return std::unexpected(enc_res.error());
             auto& enc = *enc_res;
@@ -718,12 +725,14 @@ struct LiveMetalBenchContext {
             slot->argument_table.set_address(global_desc_buf.gpu_address(), 0);
             slot->argument_table.set_address(va_target_taps, 1);
 
+            // Pass 1: Fuse all n independent tokens concurrently (0 barriers inside loop!)
+            enc.set_pipeline(*pso_fuse);
             for (uint32_t t = 0; t < n; ++t) {
                 const uint32_t pos = start_pos + done + t;
                 const uint32_t tap_off = tap_base_offset + done + t;
                 const size_t slot_byte_off = static_cast<size_t>(t) * kDSparkPrefillSlotStride;
-                uint8_t* slot_cpu = base_cpu + slot_byte_off;
-                const octoling::GPUAddress va_work = base_va + slot_byte_off;
+                uint8_t* slot_cpu = ring_cpu + slot_byte_off;
+                const octoling::GPUAddress va_work = ring_va + slot_byte_off;
                 const octoling::GPUAddress va_params0 = va_work + kDSparkPrefillSlotWorkBytes;
 
                 DSparkSeqMetaBlockLocal meta{};
@@ -744,7 +753,7 @@ struct LiveMetalBenchContext {
                         .layer_idx = layer,
                         .logits_stride = 0u,
                         .need_full_201k = 0u,
-                        .reserved = {0u, tap_stride, tap_off},
+                        .reserved = {1u, tap_stride, tap_off},
                         .va_kv_base = dspark_kv_slot_va,
                         .va_rnn_state = 0u,
                         .reserved_va = {0u, 0u},
@@ -755,21 +764,33 @@ struct LiveMetalBenchContext {
                 slot->argument_table.set_address(va_work, 3);
                 slot->argument_table.set_address(va_work, 4);
                 slot->argument_table.set_address(va_params0, 5);
-                enc.set_pipeline(*pso_fuse);
                 enc.dispatch_threadgroups({1, 1, 1}, {256, 1, 1});
-                enc.barrier(octoling::VisibilityOptions::Device);
+            }
 
-                enc.set_pipeline(*pso_qkv);
+            // Single barrier separating all n TapFuse dispatches from all 3*n ctx-only K/V dispatches!
+            enc.barrier(octoling::VisibilityOptions::Device);
+
+            // Pass 2: Project ONLY tasks 40..55 ({16, 1, 1}) for all n tokens x 3 layers concurrently!
+            enc.set_pipeline(*pso_qkv);
+            for (uint32_t t = 0; t < n; ++t) {
+                const size_t slot_byte_off = static_cast<size_t>(t) * kDSparkPrefillSlotStride;
+                const octoling::GPUAddress va_work = ring_va + slot_byte_off;
+                const octoling::GPUAddress va_params0 = va_work + kDSparkPrefillSlotWorkBytes;
+                slot->argument_table.set_address(va_work, 2);
+                slot->argument_table.set_address(va_work, 3);
+                slot->argument_table.set_address(va_work, 4);
                 for (uint32_t layer = 0; layer < octoling::MtpConfig::n_layers; ++layer) {
                     slot->argument_table.set_address(va_params0 + layer * sizeof(DSparkLayerParamsLocal), 5);
-                    enc.dispatch_threadgroups({56, 1, 1}, {128, 1, 1});
-                    enc.barrier(octoling::VisibilityOptions::Device);
+                    enc.dispatch_threadgroups({16, 1, 1}, {128, 1, 1});
                 }
             }
 
             enc.end_encoding();
             const uint64_t sig = dspark_prefill_ring.end_and_submit(queue, *slot);
-            if (!dspark_prefill_ring.fence_event().wait_until_signaled(sig, 5000)) {
+            if (async_signal_ev != nullptr && io_ev_val != nullptr && count <= kDSparkPrefillChunk) {
+                const uint64_t next_ev = ++(*io_ev_val);
+                queue.signal_event(*async_signal_ev, next_ev);
+            } else if (!dspark_prefill_ring.fence_event().wait_until_signaled(sig, 5000)) {
                 return octoling::make_error(
                     octoling::ErrorCode::Timeout, "DSpark context KV prefill timed out");
             }
@@ -1382,6 +1403,9 @@ int run_decode_bench(const BenchOptions& opts) {
                 prof_draft_gpu_ms += draft_ms;
                 ++prof_draft_calls;
                 drafts = std::move(dr->drafts);
+            } else if (use_dspark && ctx.dspark_ready) {
+                // Drain any async ctx_kv prefill reading TargetGraph::scratchpad_buf_ when drafting is skipped
+                (void)ctx.dspark_prefill_ring.wait_all(5000);
             }
 
             // Snapshot 192x SConv(k=4) states BEFORE speculative verify so partial/zero acceptance
@@ -1441,7 +1465,7 @@ int run_decode_bench(const BenchOptions& opts) {
             in.capture_dspark_taps = use_dspark && ctx.dspark_ready;
             in.va_kv_meta = ctx.kv_cache->kv_meta_va();
             in.stage_profile = opts.profile_stages ? &decode_stage_prof : nullptr;
-            const uint64_t ev = ++ctx.next_target_ev;
+            uint64_t ev = ++ctx.next_target_ev;
             auto res = ctx.target_graph.execute_step(in, &ctx.target_done_event, ev);
             if (!res.has_value()) {
                 std::cerr << "[octoling_bench] Live decode step failed: " << res.error().message << "\n";
@@ -1521,7 +1545,10 @@ int run_decode_bench(const BenchOptions& opts) {
                             static_cast<uint32_t>(r0),
                             dkv_va,
                             old_pos[i],
-                            vo.num_draft_accepted);
+                            vo.num_draft_accepted,
+                            (B == 1) ? &ctx.target_done_event : nullptr,
+                            (B == 1) ? &ctx.next_target_ev : nullptr);
+                        if (B == 1) ev = ctx.next_target_ev;
                         if (opts.profile_stages) {
                             prof_dspark_ctx_kv_ms += std::chrono::duration<double, std::milli>(
                                 std::chrono::steady_clock::now() - t_ckv).count();
@@ -1594,7 +1621,12 @@ int run_decode_bench(const BenchOptions& opts) {
                                 static_cast<uint32_t>(row_start[i]),
                                 dkv_va,
                                 old_pos[i],
-                                acc);
+                                acc,
+                                (B == 1) ? &ctx.target_done_event : nullptr,
+                                (B == 1) ? &ctx.next_target_ev : nullptr);
+                            if (B == 1 && res->telemetry.dspark_taps_captured) {
+                                last_ev_val = ctx.next_target_ev;
+                            }
                             if (opts.profile_stages) {
                                 prof_dspark_ctx_kv_ms += std::chrono::duration<double, std::milli>(
                                     std::chrono::steady_clock::now() - t_ckv).count();
@@ -1673,6 +1705,9 @@ int run_decode_bench(const BenchOptions& opts) {
                 last_tap_va = 0;
                 taps_contiguous = false;
             }
+        }
+        if (use_dspark && ctx.dspark_ready) {
+            (void)ctx.dspark_prefill_ring.wait_all(5000);
         }
         prof_wall_decode_ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - t_decode_loop_start).count();
@@ -2810,7 +2845,7 @@ struct EvalCheckpointSession {
                 octoling::BufferStorageMode::Shared, true, "eval_dspark_rnn");
             if (!drnn.has_value()) return std::unexpected(drnn.error());
             auto dpbuf = rt->device.alloc_buffer(
-                octoling::align_up(kDSparkPrefillSlotStride * kDSparkPrefillChunk, octoling::kPageSize),
+                octoling::align_up(2ULL * kDSparkPrefillSlotStride * kDSparkPrefillChunk, octoling::kPageSize),
                 octoling::BufferStorageMode::Shared, true, "eval_dspark_prefill_work");
             if (!dpbuf.has_value()) return std::unexpected(dpbuf.error());
             auto dpring = rt->device.create_command_ring(2, 8, "eval_dspark_prefill_ring");
@@ -2859,7 +2894,9 @@ struct EvalCheckpointSession {
         uint32_t tap_base_offset,
         octoling::GPUAddress dspark_kv_slot_va,
         uint32_t start_pos,
-        uint32_t count)
+        uint32_t count,
+        octoling::SharedEvent* async_signal_ev = nullptr,
+        uint64_t* io_ev_val = nullptr)
     {
         if (!dspark_ready || count == 0 || va_target_taps == 0 || dspark_kv_slot_va == 0) {
             return {};
@@ -2900,6 +2937,11 @@ struct EvalCheckpointSession {
             if (!slot_res.has_value()) return std::unexpected(slot_res.error());
             auto* slot = *slot_res;
 
+            const size_t ring_off =
+                (slot->index & 1u) * (static_cast<size_t>(kDSparkPrefillChunk) * kDSparkPrefillSlotStride);
+            uint8_t* ring_cpu = base_cpu + ring_off;
+            const octoling::GPUAddress ring_va = base_va + ring_off;
+
             auto enc_res = slot->command_buffer.compute_encoder();
             if (!enc_res.has_value()) return std::unexpected(enc_res.error());
             auto& enc = *enc_res;
@@ -2908,12 +2950,13 @@ struct EvalCheckpointSession {
             slot->argument_table.set_address(global_desc_buf.gpu_address(), 0);
             slot->argument_table.set_address(va_target_taps, 1);
 
+            enc.set_pipeline(*pso_fuse);
             for (uint32_t t = 0; t < n; ++t) {
                 const uint32_t pos = start_pos + done + t;
                 const uint32_t tap_off = tap_base_offset + done + t;
                 const size_t slot_byte_off = static_cast<size_t>(t) * kDSparkPrefillSlotStride;
-                uint8_t* slot_cpu = base_cpu + slot_byte_off;
-                const octoling::GPUAddress va_work = base_va + slot_byte_off;
+                uint8_t* slot_cpu = ring_cpu + slot_byte_off;
+                const octoling::GPUAddress va_work = ring_va + slot_byte_off;
                 const octoling::GPUAddress va_params0 = va_work + kDSparkPrefillSlotWorkBytes;
 
                 DSparkSeqMetaBlockLocal meta{};
@@ -2932,7 +2975,7 @@ struct EvalCheckpointSession {
                         .layer_idx = layer,
                         .logits_stride = 0u,
                         .need_full_201k = 0u,
-                        .reserved = {0u, tap_stride, tap_off},
+                        .reserved = {1u, tap_stride, tap_off},
                         .va_kv_base = dspark_kv_slot_va,
                         .va_rnn_state = 0u,
                         .reserved_va = {0u, 0u},
@@ -2943,21 +2986,31 @@ struct EvalCheckpointSession {
                 slot->argument_table.set_address(va_work, 3);
                 slot->argument_table.set_address(va_work, 4);
                 slot->argument_table.set_address(va_params0, 5);
-                enc.set_pipeline(*pso_fuse);
                 enc.dispatch_threadgroups({1, 1, 1}, {256, 1, 1});
-                enc.barrier(octoling::VisibilityOptions::Device);
+            }
 
-                enc.set_pipeline(*pso_qkv);
+            enc.barrier(octoling::VisibilityOptions::Device);
+
+            enc.set_pipeline(*pso_qkv);
+            for (uint32_t t = 0; t < n; ++t) {
+                const size_t slot_byte_off = static_cast<size_t>(t) * kDSparkPrefillSlotStride;
+                const octoling::GPUAddress va_work = ring_va + slot_byte_off;
+                const octoling::GPUAddress va_params0 = va_work + kDSparkPrefillSlotWorkBytes;
+                slot->argument_table.set_address(va_work, 2);
+                slot->argument_table.set_address(va_work, 3);
+                slot->argument_table.set_address(va_work, 4);
                 for (uint32_t layer = 0; layer < octoling::MtpConfig::n_layers; ++layer) {
                     slot->argument_table.set_address(va_params0 + layer * sizeof(DSparkLayerParamsLocal), 5);
-                    enc.dispatch_threadgroups({56, 1, 1}, {128, 1, 1});
-                    enc.barrier(octoling::VisibilityOptions::Device);
+                    enc.dispatch_threadgroups({16, 1, 1}, {128, 1, 1});
                 }
             }
 
             enc.end_encoding();
             const uint64_t sig = dspark_prefill_ring.end_and_submit(rt->queue, *slot);
-            if (!dspark_prefill_ring.fence_event().wait_until_signaled(sig, 5000)) {
+            if (async_signal_ev != nullptr && io_ev_val != nullptr && count <= kDSparkPrefillChunk) {
+                const uint64_t next_ev = ++(*io_ev_val);
+                rt->queue.signal_event(*async_signal_ev, next_ev);
+            } else if (!dspark_prefill_ring.fence_event().wait_until_signaled(sig, 5000)) {
                 return octoling::make_error(
                     octoling::ErrorCode::Timeout, "DSpark context KV prefill timed out");
             }
@@ -3330,6 +3383,8 @@ struct EvalCheckpointSession {
                 out.prof_draft_gpu_ms += draft_ms;
                 ++out.prof_draft_calls;
                 drafts = std::move(dr->drafts);
+            } else if (use_dspark && dspark_ready) {
+                (void)dspark_prefill_ring.wait_all(5000);
             }
 
             const std::vector<octoling::TokenId> old_toks = cur_toks;
@@ -3387,7 +3442,7 @@ struct EvalCheckpointSession {
             in.capture_dspark_taps = use_dspark && dspark_ready;
             in.va_kv_meta = kv.kv_meta_va();
             in.stage_profile = stage_prof;
-            const uint64_t ev = ++rt->next_target_ev;
+            uint64_t ev = ++rt->next_target_ev;
             auto res = target_graph.execute_step(in, &rt->target_done_event, ev);
             if (!res.has_value()) {
                 release_all();
@@ -3453,7 +3508,10 @@ struct EvalCheckpointSession {
                             static_cast<uint32_t>(r0),
                             dkv_va,
                             old_pos[i],
-                            vo.num_draft_accepted);
+                            vo.num_draft_accepted,
+                            (B == 1) ? &rt->target_done_event : nullptr,
+                            (B == 1) ? &rt->next_target_ev : nullptr);
+                        if (B == 1) ev = rt->next_target_ev;
                         if (profile_stages) {
                             out.prof_dspark_ctx_kv_ms += std::chrono::duration<double, std::milli>(
                                 std::chrono::steady_clock::now() - t_ckv).count();
@@ -3520,7 +3578,12 @@ struct EvalCheckpointSession {
                                 static_cast<uint32_t>(row_start[i]),
                                 dkv_va,
                                 old_pos[i],
-                                acc);
+                                acc,
+                                (B == 1) ? &rt->target_done_event : nullptr,
+                                (B == 1) ? &rt->next_target_ev : nullptr);
+                            if (B == 1 && res->telemetry.dspark_taps_captured) {
+                                last_ev_val = rt->next_target_ev;
+                            }
                             if (profile_stages) {
                                 out.prof_dspark_ctx_kv_ms += std::chrono::duration<double, std::milli>(
                                     std::chrono::steady_clock::now() - t_ckv).count();
@@ -3595,6 +3658,9 @@ struct EvalCheckpointSession {
             }
         }
 
+        if (use_dspark && dspark_ready) {
+            (void)dspark_prefill_ring.wait_all(5000);
+        }
         out.prof_wall_decode_ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - t_loop0).count();
         if (total_gpu_ms > 1e-6) {

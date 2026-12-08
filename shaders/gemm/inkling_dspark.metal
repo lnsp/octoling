@@ -899,6 +899,48 @@ inline void dspark_qkv_ctx_impl(
         return;
     }
 
+    // Fast Path: ctx-only KV prefill (params.reserved[0] == 1u, Grid {16, B, 1} or {56, B, 1})
+    // Projects ONLY tasks 40..55 (K_ctx/V_ctx) at ctx_pos -> 0 dummy Q/K/V loads, 0 writes to seq_pos,
+    // and 0 dead cross-layer WAW writes to k_ctx_dst/v_ctx_dst!
+    if (params.reserved[0] == 1u) {
+        const uint32_t task = (tgs.x <= 16u) ? (40u + tgid.x) : tgid.x;
+        if (task < 40u || task >= 56u) {
+            return;
+        }
+        for (ushort d = tid; d < INK5_D_MODEL; d += 128u) {
+            tg.x_f32[d] = float(ctx_feat[d]);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        const bool is_k_ctx         = (task < 48u);
+        const uint32_t head_id      = is_k_ctx ? (task - 40u) : (task - 48u);
+        device const void* W_va     = is_k_ctx ? layer.va_k_proj_ctx : layer.va_v_proj_ctx;
+        device const bfloat* norm_w = is_k_ctx ? ink5_as_cptr<bfloat>(layer.va_k_norm_ctx) : nullptr;
+
+        dspark_gemv_64row_to_tg_f32(
+            W_va, layer.weight_format, tg.x_f32, head_4x128 + 0u,
+            head_id * 2u + 0u, ushort(INK5_D_MODEL), sgid, lane);
+        dspark_gemv_64row_to_tg_f32(
+            W_va, layer.weight_format, tg.x_f32, head_4x128 + 64u,
+            head_id * 2u + 1u, ushort(INK5_D_MODEL), sgid, lane);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        dspark_apply_head_rmsnorm_and_rope_neox(
+            head_4x128, norm_w, ctx_pos, is_k_ctx, tid, sgid, lane, smem_red);
+
+        const bfloat val_bf = bfloat(head_4x128[tid]);
+        if (kv_layer_base != nullptr && (params.step_k == 0u) && (ctx_len > 0u) && (ctx_pos != seq_pos)) {
+            const uint32_t slot_p = ctx_pos & (kDSparkKvSlots - 1u);
+            const uint64_t kv_off = uint64_t(slot_p) * INK5_KV_DIM + uint64_t(head_id) * INK5_HEAD_DIM + tid;
+            if (is_k_ctx) {
+                kv_layer_base[kv_off] = val_bf;
+            } else {
+                kv_layer_base[kDSparkKvPlaneElems + kv_off] = val_bf;
+            }
+        }
+        return;
+    }
+
     // --- Legacy Single-Token Path (params.va_blk8_base == nullptr, e.g. prefill_dspark_ctx_kv) ---
     threadgroup float* x_sh     = tg.x_f32;
     threadgroup float* head_128 = head_4x128;
