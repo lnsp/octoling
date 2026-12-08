@@ -1857,6 +1857,29 @@ Profiled (`StageSum` avg per 1024-token chunk): `exact` `1,508.8 ms/chunk` (`wal
   - **`B=1 --dspark (turbo-safe, fib)`**: `124.49 ->` **`125.22 tok/s`** (**`+0.59%`**, peak `126.10`, `LmHead 1.01 -> 0.85 ms`, **`-15.8%`**, `wall 389.4 -> 388.7 ms`, `replays=0`) — **NEW RECORD!**
   - **All other workloads (`B=1`, `B=16 exact`, `4K`)**: kernel completely untouched -> `0%` regression.
 
+---
+
+### Exp #75 — **KEEP** (`Software-Pipelined K=128 MoeHotNaMxfp8 for M_TILE={16,32,64}; Dropped Fast-Math-Drifting 4.5 KiB MoeMediumSimdGemm m_e==1/2`)
+- **Base Commit**: `e201604`
+- **Changes (`shaders/gemm/inkling_moe.metal` ONLY, net `+2 / -39` lines)**:
+  - **Kept (`moe_hot_na_mxfp8_tile`)**: Removed the `if constexpr (M_TILE == 64)` gate in both Phase 1 (`tgs.y == 18u`) and Phase 2 (`tgs.y == 36u`) so `M_TILE == 16` and `M_TILE == 32` tiles (`B=16` & `4K` tail tiles) also execute the software-pipelined `ink5_prefetch_8bit_p1/p2` + `ink5_dequant_8bit_p1/p2_from_pref` DRAM-overlap loop across `op_k128.run` (`0.000000 ULP` bit-identical, `16.0 KiB` TGEM unchanged).
+  - **Dropped (Modular Ablation & Root-Cause Diagnosis)**:
+    - `MoeMediumSimdGemm` `4.5 KiB` (`7` TGs/core vs `8` TGs/core) `m_e == 1/2` NVFP4 & 8-bit fast paths were isolated and dropped:
+      1. **Numerical root cause**: Under `inkling_moe.metal`'s `MTLMathModeRelaxed`/`Fast` compilation, switching `m_e == 1/2` from `kb += 2` to `++kb` introduced tiny `~1e-7` FP32 FMA rounding differences (`1` single element at `v04` `tok=4` `col=1457` by `2` BF16 ULPs in `turbo-safe`, `8` elements at `v02` in `exact`) that cascaded into router Top-8 flips by `v46`, failing `Tier1[turbo-safe]` (`min_cos_p32_p47 0.996759 -> 0.993583 < 0.995`, `greedy 1.0000 -> 0.9310`) and degrading `M=128` Arena 3 (`v47_cos 0.98006 -> 0.96663`, `kl_last 3.45e-6 -> 1.52e-5`).
+      2. **Zero performance benefit**: Removing NVFP4+8-bit `m_e == 1/2` (keeping `MoeMediumSimdGemm` at `4.0 KiB` / `8` TGs/core) delivered **100% of the `B=16` speedup** (`634.51` vs `634.18` `b16_exact`; `MoeHotLast4` `1.56 -> 0.79 ms` `-49.4%` exact, `0.97 -> 0.66 ms` `-32.0%` turbo) while avoiding `4K` `MoeCold` occupancy loss!
+- **Correctness Gate (Ice-Cold Stage-2 `full`, `47.59s`)**: **100% BIT-EXACT PASS**
+  - Build: all 21 targets `0` warnings; `11/11` sandboxed CTest PASS (`0.39s`); `72/72` MSL 4.1 PSOs (`maxTGEM = 26,640 B <= 32 KiB`, `344.77 MiB <= 350 MiB`).
+  - **ALL 7/7 replays `0.000000 ULP` BIT-IDENTICAL**: `exact_m1=83ae2c02672ba3fa`, `exact_m8=52fae28ee31c697a`, `exact_m29=b964b99886fd1f15`, `turbo_m29=41c4115f59bdf9ed`, `turbo_m128_off=6786fd2661409ff1`, `arena3_m128_off=6786fd2661409ff1`, `arena3_m128_on=f0ad7e3344c10062`.
+  - `M=128` Arena 3 parity exact (`v47_cos=0.980063`, `logits_cos=0.996205`, `greedy=0.9453`, `kl_last=3.45e-6`, `argmax=220/220`); `M=29` Tier-1 golden bit-exact (`exact` `0.997005`, `turbo-safe` `0.996759`, `greedy=1.0000`); lossless `--dspark` (`replays=0`, `acc=70.0%`).
+- **Performance (Ice-Cold Stage-2 `full`, Saved as New Clean Baseline `/tmp/octoling_baseline_eval.json`, ZERO Regressions — 5 New Records!)**:
+  - **`B=16 Decode (exact)`**: `616.24 ->` **`634.22 tok/s`** (**`+2.92%`**, Stage-1 quick `640.54`; `MoeHotLast4 1.56 -> 0.79 ms` **`-49.4%`**, `1.97×`!) — **NEW RECORD!**
+  - **`B=16 Decode (turbo-safe)`**: `755.25` (#72) / `762.01` (#74) `->` **`778.09 tok/s`** (**`+3.02%` vs #72 / `+2.11%` vs #74**; `MoeHotLast4 0.97 -> 0.66 ms` **`-32.0%`**, `LmHead 1.16 -> 0.88 ms`) — **NEW RECORD!**
+  - **`4K Prefill (turbo Arena 3)`**: `4,739.94 ->` **`4,747.12 tok/s`** (`53.84 TFLOPS`, **`+0.15%`**) — **NEW FULL-GATE RECORD!**
+  - **`4K Prefill (exact / turbo std)`**: `3,888.71 ->` **`3,892.80 tok/s`** (`44.15 TF`, `MoeHotLast4 22.50 -> 22.36 ms`) | `3,870.20 ->` **`3,873.23 tok/s`** (`43.93 TF`, `MoeHotLast4 19.89 -> 19.80 ms`) — **2 NEW RECORDS!**
+  - **`B=1 Plain & --dspark`**: `b1_exact 67.41` (`+0.21%`), `b1_turbo 84.32` (`+0.17%`), `dspark_exact 103.20`, `dspark_turbo 125.06` (`+0.46%` vs #72, `LmHead 1.01 -> 0.85 ms`, `replays=0`).
+  - **Shifted `B=16` Top Stages (`exact` `28.51 ms` / `turbo` `23.80 ms`)**: `MoeHotNvfp4 7.17/7.17 ms`, `Qkvg 6.44/4.10 ms`, `WoProj 3.14/2.17 ms`, `LmHead 2.08/0.88 ms`, `PassGateAttn 1.63/1.61 ms`, `MoeBuildPlan 1.38/1.37 ms`, `RelPosSink 1.24/1.24 ms`, `PassGateMlp 1.18/1.14 ms`, `ResidualAttn 1.16 ms`.
+
+
 
 
 

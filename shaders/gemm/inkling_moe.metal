@@ -3850,7 +3850,7 @@ inline void moe_hot_na_mxfp8_tile(
         }
 
         device bfloat* a_tile_base = moe_slot_buf + uint64_t(tile.slot_off) * uint64_t(INK5_D_MODEL);
-        if constexpr (M_TILE == 64) {
+        {
             const uint64_t n_pair_base = uint64_t(n_blk) * 36u * 2u;
             uint32_t w_pref[16];
             ushort   s_pref[16];
@@ -3874,27 +3874,6 @@ inline void moe_hot_na_mxfp8_tile(
                         exp_w13 + (next_gp0 + 3u) * uint64_t(INK5_MXFP8_PKT_BYTES),
                         half_n, tid, w_pref, s_pref);
                 }
-
-                TA_Dev tA_dev(
-                    a_tile_base + uint32_t(kb) * 64u,
-                    dextents<int32_t, 2>(128, int32_t(tile.m_rem)),
-                    array<int32_t, 2>{1, int32_t(INK5_D_MODEL)});
-                op_k128.run(tA_dev, tB_tg, cGateUp);
-                threadgroup_barrier(mem_flags::mem_threadgroup);
-            }
-        } else {
-            for (ushort kb = 0u; kb < 36u; kb += 2u) {
-                const uint64_t gp0 = (uint64_t(n_blk) * 36u + uint64_t(kb)) * 2u;
-                const uint64_t gp1 = gp0 + 2u;
-                ink5_dequant_8bit_half32_k128_to_tg_bf16<IS_MXFP8>(
-                    exp_w13 + (gp0 + 0u) * uint64_t(INK5_MXFP8_PKT_BYTES),
-                    exp_w13 + (gp1 + 0u) * uint64_t(INK5_MXFP8_PKT_BYTES),
-                    half_n, tg.b_bf16 + 0u, tid);
-                ink5_dequant_8bit_half32_k128_to_tg_bf16<IS_MXFP8>(
-                    exp_w13 + (gp0 + 1u) * uint64_t(INK5_MXFP8_PKT_BYTES),
-                    exp_w13 + (gp1 + 1u) * uint64_t(INK5_MXFP8_PKT_BYTES),
-                    half_n, tg.b_bf16 + 4096u, tid);
-                threadgroup_barrier(mem_flags::mem_threadgroup);
 
                 TA_Dev tA_dev(
                     a_tile_base + uint32_t(kb) * 64u,
@@ -3940,7 +3919,7 @@ inline void moe_hot_na_mxfp8_tile(
         }
 
         device bfloat* h_tile_base = h_ff + uint64_t(tile.slot_off) * uint64_t(INK5_D_FF);
-        if constexpr (M_TILE == 64) {
+        {
             const uint64_t p_base = uint64_t(n_blk) * 18u;
             uint32_t w_pref[16];
             ushort   s_pref[16];
@@ -3960,22 +3939,6 @@ inline void moe_hot_na_mxfp8_tile(
                         exp_w2 + (np0 + 1u) * uint64_t(INK5_MXFP8_PKT_BYTES),
                         tid, w_pref, s_pref);
                 }
-
-                TA_Dev tH_dev(
-                    h_tile_base + uint32_t(kb) * 64u,
-                    dextents<int32_t, 2>(128, int32_t(tile.m_rem)),
-                    array<int32_t, 2>{1, int32_t(INK5_D_FF)});
-                op_k128.run(tH_dev, tB_tg, cOut);
-                threadgroup_barrier(mem_flags::mem_threadgroup);
-            }
-        } else {
-            for (ushort kb = 0u; kb < 18u; kb += 2u) {
-                const uint64_t p0 = uint64_t(n_blk) * 18u + uint64_t(kb);
-                ink5_dequant_8bit_k128_to_tg_bf16<IS_MXFP8>(
-                    exp_w2 + p0 * uint64_t(INK5_MXFP8_PKT_BYTES),
-                    exp_w2 + (p0 + 1u) * uint64_t(INK5_MXFP8_PKT_BYTES),
-                    tg.b_bf16, tid);
-                threadgroup_barrier(mem_flags::mem_threadgroup);
 
                 TA_Dev tH_dev(
                     h_tile_base + uint32_t(kb) * 64u,
