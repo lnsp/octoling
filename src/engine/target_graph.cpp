@@ -394,9 +394,20 @@ Result<TargetDispatchPlan> TargetGraph::plan_step(
     const bool plan_fuse_par_sconv_attn = (!fuse_sconv_res) && (M >= 2u) &&
         (input.sequences.size() == 1u ||
          (size_t(M) * 3ull * ModelConfig::d_model * sizeof(float) <= plan_k_minus_q));
+    const size_t plan_router_buf_bytes =
+        size_t(std::max<size_t>(cfg.max_chunk_tokens, 2ull)) * ModelConfig::n_experts * sizeof(float);
+    const size_t plan_mlp_stash_bytes =
+        16ull + 3ull * ModelConfig::d_model * sizeof(uint16_t);
+    const bool plan_can_fuse_par_sconv_mlp = (M > 16u) && plan_fuse_par_sconv_attn &&
+        (input.sequences.size() == 1u) && (plan_mlp_stash_bytes <= plan_router_buf_bytes);
     const uint32_t dequant_qkvg_extra = (plan_is_turbo && M >= 256u && slot_buf_bytes >= 37748736ull) ? 1u : 0u;
     const uint32_t dequant_wo_extra   = (plan_is_turbo && M >= 256u && slot_buf_bytes >= 14155776ull) ? 1u : 0u;
-    for (const auto& v : *sched) {
+    for (size_t vi = 0; vi < sched->size(); ++vi) {
+        const auto& v = (*sched)[vi];
+        const bool fuse_par_mlp_v = plan_can_fuse_par_sconv_mlp &&
+            (vi + 1u < sched->size()) &&
+            !(*sched)[vi + 1u].has_controllers &&
+            !(*sched)[vi + 1u].is_3_input;
         // Family A: Pre-Attn fused into Embed / prior ResidualMlp when fuse_pre_attn (-48 disp/barriers!),
         // and RelPosClipAndSink + SConvKV fused into 40-TG launch when fuse_relpos_kv (-48 disp/barriers!)
         if (fuse_pre_attn) {
@@ -437,8 +448,9 @@ Result<TargetDispatchPlan> TargetGraph::plan_step(
             barriers += 6u + c2b_combine_extra - (fuse_sconv_res ? 1u : 0u) - (fuse_m1_topk ? 1u : 0u);
         } else {
             const uint32_t a3_p2_quant = (plan.use_arena3_int8_mirror && v.is_nvfp4_experts) ? 1u : 0u;
-            dispatches += 10u - (fuse_sconv_res ? 1u : 0u) + a3_p2_quant; // RouterTop8 + MoeBuildPlan + GatherSortedIn + Cold/Med/HotGateUp + (Arena3 P2 quant) + HotDown + SerialCombine + (!fuse ? SConvMlp) + ResidualAddCommitMlp
-            barriers += 8u - (fuse_sconv_res ? 1u : 0u) + a3_p2_quant;   // GatherSortedIn barrier + Phase 1 barrier + (Arena3 P2 quant barrier) + Phase 2 barrier + SerialCombine barrier
+            const uint32_t skip_sconv_mlp = (fuse_sconv_res || fuse_par_mlp_v) ? 1u : 0u;
+            dispatches += 10u - skip_sconv_mlp + a3_p2_quant; // RouterTop8 + MoeBuildPlan + GatherSortedIn + Cold/Med/HotGateUp + (Arena3 P2 quant) + HotDown + SerialCombine + (!fuse ? SConvMlp) + ResidualAddCommitMlp
+            barriers += 8u - skip_sconv_mlp + a3_p2_quant;   // GatherSortedIn barrier + Phase 1 barrier + (Arena3 P2 quant barrier) + Phase 2 barrier + SerialCombine barrier
         }
     }
     if (B_log > 0) {
@@ -744,11 +756,20 @@ Result<TargetStepResult> TargetGraph::execute_step(
         ((registry_ == nullptr) ||
          (registry_->has(KernelId::AttnResReduce1In) && registry_->has(KernelId::AttnResReduce3In)));
     const bool fuse_m1_topk = (M == 1u);
-    constexpr uint32_t kArgsFlagMcResidual       = (1u << 13);
-    constexpr uint32_t kArgsFlagFuseParSconvAttn = (1u << 14);
+    constexpr uint32_t kArgsFlagMcResidual         = (1u << 13);
+    constexpr uint32_t kArgsFlagFuseParSconvAttn   = (1u << 14);
+    // Bit 16 reserved by INK5_ARGS_FLAG_SUBSTAGE_MLP in inkling_safe.metal
+    constexpr uint32_t kArgsFlagFuseParSconvMlp    = (1u << 17);
+    constexpr uint32_t kArgsFlagCommitPrevSconvMlp = (1u << 18);
     const bool fuse_par_sconv_attn = parallel_sconv &&
         (input.sequences.size() == 1u ||
          (size_t(M) * 3ull * ModelConfig::d_model * sizeof(float) <= (scratch_layout_.off_k - scratch_layout_.off_q)));
+    const size_t router_buf_bytes =
+        size_t(std::max<size_t>(scratch_layout_.max_chunk_tokens, 2ull)) * ModelConfig::n_experts * sizeof(float);
+    const size_t mlp_stash_bytes =
+        16ull + 3ull * ModelConfig::d_model * sizeof(uint16_t);
+    const bool can_fuse_par_sconv_mlp = (M > 16u) && fuse_par_sconv_attn &&
+        (B_seq == 1u) && (mlp_stash_bytes <= router_buf_bytes);
     const bool use_mc_res = (M == 1u) && fuse_pre_attn &&
         ((registry_ == nullptr) ||
          (registry_->has(KernelId::SConvAttn) &&
@@ -806,6 +827,11 @@ Result<TargetStepResult> TargetGraph::execute_step(
         (use_mc_res ? kArgsFlagMcResidual : 0u) |
         (fuse_par_sconv_attn ? kArgsFlagFuseParSconvAttn : 0u);
 
+    auto fuse_par_mlp_at = [&](size_t idx) -> bool {
+        return can_fuse_par_sconv_mlp && (idx + 1u < plan.visits.size()) &&
+               !plan.visits[idx + 1u].has_controllers && !plan.visits[idx + 1u].is_3_input;
+    };
+
     for (size_t i = 0; i < plan.visits.size(); ++i) {
         const auto& v = plan.visits[i];
         const uint32_t eff_valid = v.is_global
@@ -850,8 +876,10 @@ Result<TargetStepResult> TargetGraph::execute_step(
                               | ((fuse_pre_attn && i == 0u) ? INK5_ARGS_FLAG_FUSE_PRE_ATTN : 0u)
                               | ((fuse_pre_attn && (i + 1u < plan.visits.size())) ? INK5_ARGS_FLAG_FUSE_NEXT_PRE_ATTN : 0u)
                               | (stage_kv_visit ? INK5_ARGS_FLAG_STAGED_KV_HALF : 0u)
-                              | (linear_swa_visit ? INK5_ARGS_FLAG_LINEAR_SWA_KV : 0u);
-        a.va_router_logits    = (M <= 16u) ? (base_va + scratch_layout_.off_router_logits) : 0;
+                              | (linear_swa_visit ? INK5_ARGS_FLAG_LINEAR_SWA_KV : 0u)
+                              | (fuse_par_mlp_at(i) ? kArgsFlagFuseParSconvMlp : 0u)
+                              | ((i > 0u && fuse_par_mlp_at(i - 1u)) ? kArgsFlagCommitPrevSconvMlp : 0u);
+        a.va_router_logits    = (M <= 16u || can_fuse_par_sconv_mlp) ? (base_va + scratch_layout_.off_router_logits) : 0;
         a.logit_rows          = B_log;
         a.kv_stage_valid_len  = stage_kv_visit ? valid_kv_len : 0u;
         a.va_moe_slot_buf     = base_va + scratch_layout_.off_moe_slot_buf;
@@ -1264,7 +1292,7 @@ Result<TargetStepResult> TargetGraph::execute_step(
                     c2b, va_moe_plan + offsetof(MoePlanHeader, decode_c2b_dispatch), {128, 1, 1});
                 mark_stage(v.is_nvfp4_experts ? ProfileStage::MoeC2bNvfp4 : ProfileStage::MoeC2bLast4);
                 emit_barrier();
-                dispatch_if_present(KernelId::MoeBatchedSerialCombine, {18, M, 1}, {128, 1, 1});
+                dispatch_if_present(KernelId::MoeBatchedSerialCombine, {18u, (M + 3u) / 4u, 1u}, {128, 1, 1});
                 mark_stage(ProfileStage::MoeSerialCombine);
                 emit_barrier();
             } else {
@@ -1312,7 +1340,7 @@ Result<TargetStepResult> TargetGraph::execute_step(
                                          va_moe_plan + offsetof(MoePlanHeader, decode_c2b_dispatch), {128, 1, 1});
             mark_stage(hot_stage);
             emit_barrier();
-            dispatch_if_present(KernelId::MoeBatchedSerialCombine, {18, M, 1}, {128, 1, 1});
+            dispatch_if_present(KernelId::MoeBatchedSerialCombine, {18u, (M + 3u) / 4u, 1u}, {128, 1, 1});
             mark_stage(ProfileStage::MoeSerialCombine);
             emit_barrier();
         }
@@ -1325,9 +1353,9 @@ Result<TargetStepResult> TargetGraph::execute_step(
             enc.barrier_stages(PipelineStage::Blit, PipelineStage::Dispatch, VisibilityOptions::Device);
         }
 
-        // Post-MoE mlp_sconv (fused into ResidualAddCommitMlp when single-tok/seq) -> post-MLP residual commit + DSpark taps
+        // Post-MoE mlp_sconv (fused into ResidualAddCommitMlp when single-tok/seq OR fuse_par_mlp_at) -> post-MLP residual commit + DSpark taps
         slot->argument_table.set_address(base_va + scratch_layout_.off_prelude_hidden, 3);
-        if (!fuse_sconv_res) {
+        if (!fuse_sconv_res && !fuse_par_mlp_at(i)) {
             dispatch_if_present(KernelId::SConvMlp, {36, parallel_sconv ? M : B_seq, 1}, {64, 1, 1});
             mark_stage(ProfileStage::SConvMlp);
             emit_barrier();

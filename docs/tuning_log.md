@@ -1789,6 +1789,58 @@ Profiled (`StageSum` avg per 1024-token chunk): `exact` `1,508.8 ms/chunk` (`wal
   - **`B=1` `--dspark` (`turbo-safe`)**: **`total_dspark_ctx_kv_ms: 14.28 -> 0.10 ms` (`-99.3%`, `-14.18 ms`!)**, **`total_wall_decode_ms: 398.9 -> ~388.9 ms` (`-10.0 ms`, `+2.56%` real end-to-end wall speedup!)**, GPU `agg_tok_s` `124.25 -> 124.40 tok/s` (`124.73` in `full:dspark`, `replays=0`).
   - **Cool `4K` Prefill & `B=16` Confirmation (Exp #66 + #69 + #71 combined)**: **`4K Arena 3 = 4,723.79 tok/s` (`53.58 TFLOPS` — NEW ALL-TIME RECORD!)**, **`4K exact = 3,873.35 tok/s` (`43.93 TFLOPS` — NEW ALL-TIME RECORD!)**, `4K turbo std` peak `3,857.29` (2 iters hit transient background GPU contention `[3443, 3445, 3857]`), **`B=16 exact = 614.55 tok/s` (NEW RECORD!)**, `B=16 turbo = 754.08`, `B=1 turbo = 83.98`, `B=1 exact = 67.21`, `dspark_exact = 103.36`.
 
+---
+
+### Exp #70 — **DISCARD** (`4.5 KiB 7-TG/core MoeDecodeC2a + MoeDecodeC2b — Stage-1 Small B=1 Gain (+0.36%/+0.55%) Swamped by -2.32% --dspark Regression from 2x C2b Weight Reads on m_e>=3`)
+- **Base Commit**: `4252c7d` (Exp #71 KEEP on `/tmp/octoling-impl` `main`; pre-staged `fdafcb8` from `@perf-impl-3`)
+- **Changes Tested (`shaders/gemm/inkling_moe.metal` ONLY)**:
+  - Shrunk `Ink5DecodeC2aTg` & `Ink5DecodeC2bTg` from `9,216 B -> 4,608 B` (`7` TGs/core = `28/32` warps/core), using direct `bfloat4` staging on `M == 1`, `2` half-K passes on `total_m == 2` `C2a` & `tgs.x == 144` `C2b`, and `m_base += 2u` (2 slots instead of 4 slots) on `total_m >= 3` `C2b`.
+- **Stage-1 Results (`quick:b1,dspark`, `19.55s`, `67/67` PSOs, `maxTGEM=26,640 B`, `0` NaNs, `replays=0`, `acc=70.0%`, `exact_m1`/`exact_m29`/`turbo_m29` `0 ULP` bit-identical)**:
+  - `b1_exact`: `67.21 -> 67.45 tok/s` (`+0.36%` FLAT, `[67.43..67.45]`)
+  - `b1_turbo`: `83.98 -> 84.44 tok/s` (`+0.55%` WIN, `[79.33..84.45]`, missed `>= +1.5%` gate)
+  - `dspark_exact`: `103.36 -> 102.03 tok/s` (**`-1.29%` REGRESS**, `[101.98..102.05]`)
+  - `dspark_turbo`: `124.40 -> 121.52 tok/s` (**`-2.32%` HARD REGRESS**, `[121.50..121.61]`)
+- **Root-Cause Lessons (Guardrails)**:
+  1. **NEVER shrink `C2b` `total_m >= 3` tile width from `m_base += 4u` to `m_base += 2u`!** On `--dspark` (`M = 7`), shrinking `tg.h2` from `4` slots (`9,216 B`) to `2` slots (`4,608 B`) doubled `W_2` DRAM weight reads (`2×` memory traffic!) on every `m_e = 3..4` expert in `C2b`, causing the `-2.32%` `--dspark` regression.
+  2. **Salvageable `0 ULP` insight**: `C2a` `M == 1` (`4.5 KiB` `bfloat4` staging -> `1`-wave `144` TGs with `0` extra barriers!) gave `B=1` a clean `+0.36% / +0.55%` (`67.45` / `84.44`), and could be kept ONLY if `C2b` keeps `m_base += 4u` (`2` half-K passes over 4 slots in `4.5 KiB` instead of `m_base += 2u`, OR keep `C2b` at `8.0 KiB` `4` TGs/core = `160 >= 144` TGs 1-wave!! Wait: `8,192 B` = `4` TGs/core × `40` cores = `160 >= 144` TGs IS ALREADY 1 SINGLE WAVE ON `B=1`!!).
+
+---
+
+### Exp #73 — **DISCARD** (`Arena 3 Phase 1 <M_TILE,32,128> Split-Gate/Up + O(1) 4-Warp ink5_resolve_hot_tile_128t — Stage-1 Regressed 4K Arena 3 -2.00% & Flat -0.02% on 4K Exact`)
+- **Base Commit**: `4252c7d` (Exp #71 KEEP on `/tmp/octoling-impl` `main`)
+- **Changes Tested (`shaders/gemm/inkling_moe.metal` ONLY)**:
+  - Replaced `tid == 0` `ink5_resolve_hot_tile` with 2-barrier 4-warp `ink5_resolve_hot_tile_128t` across `MoeHotNaFp16Nvfp4`, `MoeHotNaMxfp8`, and `MoeHotNaInt8Mirror`.
+  - Split `MoeHotNaInt8Mirror` Phase 1 from `<M_TILE, 64, 128>` (`64` Gate + `64` Up cols, `128 B` full-cacheline epilogue) into `<M_TILE, 32, 128>` (`32` Gate + `32` Up cols across `total_hot_tiles * 2`, `64 B` half-cacheline epilogue).
+- **Stage-1 Results (`quick:prefill,arena3`, `30.50s`, ice-cold GPU, `67/67` PSOs, `maxTGEM=26,640 B`, `0` NaNs, `exact_m29`/`turbo_m29`/`arena3_m128_on` `0 ULP` bit-identical)**:
+  - `4K Prefill (exact)`: `3,873.35 -> 3,872.73 tok/s` (`-0.02%` FLAT, `[3872.64..3872.87]`)
+  - `4K Prefill (turbo std)`: `3,853.07 tok/s` (`[3852.64..3853.51]`, confirming cool baseline `~3,853`!)
+  - `4K Prefill (turbo Arena 3)`: `4,723.79 -> 4,629.25 tok/s` (**`-2.00%` HARD REGRESS**, `[4628.90..4632.97]`, `+17.6 ms/4K`)
+- **Root-Cause Lessons (Guardrails)**:
+  1. **NEVER shrink `MoeHotNaInt8Mirror` Phase 1 below `N_TILE = 64`!** Halving `N_TILE = 64 -> 32` doubled `tA` (`slot_i8_base`) reads (`2×` activation traffic), halved NA tile efficiency per `tA` load, and downgraded `128 B` full-cacheline `h_ff` stores to `64 B` half-cacheline bursts (`-2.00%` Arena 3 regression). *(Wait: `plan->hot_dispatch` STILL launches `{total_hot_tiles * 2, 18, 1}` while `Arena 3` Phase 1 uses `N_TILE = 64` — setting `hot_dispatch[0] = use_arena3 ? total_hot_tiles : total_hot_tiles * 2` in `inkling_safe.metal` would eliminate the 460K empty TGs WITHOUT shrinking `N_TILE` from `64 -> 32`!)*
+  2. `ink5_resolve_hot_tile` is L1-cached and tiny; adding a second `threadgroup_barrier` inside `ink5_resolve_hot_tile_128t` was completely neutral (`-0.02%`).
+
+---
+
+### Exp #72 — **KEEP** (`4K Safe Spine: -75% MoeSerialCombine Empty TGs + Race-Free Fused M > 16 SConvMlp; Dropped DRAM-Hidden inv_rms_cache`)
+- **Base Commit**: `4252c7d` (Exp #71 KEEP on `/tmp/octoling-impl` `main`)
+- **Changes (`src/engine/target_graph.cpp`, `shaders/safe/inkling_safe.metal`)**:
+  - **Part 1 (`MoeBatchedSerialCombine` 4-token grid)**: Changed batched `MoeBatchedSerialCombine` dispatch grid from `{18, M, 1}` to `{18, (M + 3u) / 4u, 1}` in `src/engine/target_graph.cpp`, eliminating `75%` empty TGs across `B=16` and `4K` Prefill (`0 ULP`).
+  - **Part 3 (Race-free fused `M > 16` `SConvMlp`, `-19` dispatches & `-19` barriers/chunk)**: Fused parallel 4-tap `SConvMlp` directly into `inkling_residual_add_commit_mlp` for single-sequence `M > 16` visits whose next visit is `!has_controllers && !is_3_input` (`19` visits/chunk), stashing `run_len >= 2` tail history (`13,840 B`) at offset `0` of dead `va_router_logits` (`INK5_ARGS_FLAG_FUSE_PAR_SCONV_MLP` bit 17) and committing it race-free at the next visit's `inkling_residual_add_commit_attn` (`INK5_ARGS_FLAG_COMMIT_PREV_SCONV_MLP` bit 18) (`0 ULP`).
+  - **Part 2 Dropped (`inv_rms_cache[6][M]`)**: Apple MSL 4.1 `MTLCompilerService` crashed (`XPC_ERROR_CONNECTION_INTERRUPTED`) whenever `inv_rms_cache[4..5]` prev-pass writes/reads were added to `SAFE_MATH_BUILD` fused residual kernels; isolating blocks-only `inv_rms_cache[0..3]` compiled cleanly (`67/67` PSOs, `0 ULP`) but tested `-0.15%` to `-0.19%` slower (`3,885.07` vs `3,891.02` `4K exact`, `4,739.88` vs `4,748.67` `4K Arena 3`) because `blocks[0..3]` reads are 100% DRAM-BW bound and hide the RMSNorm barriers. Dropped cleanly for maximum speed & simplicity.
+- **Correctness Gate (Stage-2 `full`)**: **100% PASS**
+  - Build: all 20 targets `0` warnings; `10/10` sandboxed CTest PASS (`1.06s`); `67/67` MSL 4.1 PSOs (`maxTGEM = 26,640 B <= 32 KiB`, `peak_scratchpad = 344.77 MiB <= 350 MiB`).
+  - **ALL 7/7 replays `0.000000 ULP` BIT-IDENTICAL**: `exact_m1=83ae2c02672ba3fa`, `exact_m8=52fae28ee31c697a`, `exact_m29=b964b99886fd1f15`, `turbo_m29=41c4115f59bdf9ed`, `turbo_m128_off=6786fd2661409ff1`, `arena3_m128_off=6786fd2661409ff1`, `arena3_m128_on=f0ad7e3344c10062`.
+  - `M=128` Arena 3 parity exact (`nan_inf=0`, `v47_cos=0.980063`, `logits_cos=0.996205`, `greedy=0.9453`, `kl_last=3.45e-06`, `argmax=220/220`); `M=29` Tier-1 golden identical; lossless `--dspark` (`replays=0`, `acc=70.0%`).
+- **Performance (Stage-2 `full` vs Exp #71 `4252c7d`, ZERO Regressions — 5 New Records!)**:
+  - **`4K Prefill (exact)`**: `3,873.35 ->` **`3,888.71 tok/s`** (`44.10 TFLOPS`, **`+0.40%`**, Stage-1 peak `3,891.02` `44.13 TF`; `SConvMlp 5.92 -> 3.58 ms` `-2.34 ms`, `ResidualMlp 19.69 -> 19.59 ms`, `disp/bar 942/845.5 -> 923/826.5`) — **NEW RECORD!**
+  - **`4K Prefill (turbo std)`**: `3,853.07` (cool ref) `->` **`3,870.20 tok/s`** (`43.89 TFLOPS`, **`+0.44%`**; refreshes clean baseline JSON; `SConvMlp 5.81 -> 3.40 ms` `-2.41 ms`) — **NEW RECORD!**
+  - **`4K Prefill (turbo Arena 3)`**: `4,723.79 ->` **`4,739.94 tok/s`** (`53.76 TFLOPS`, **`+0.34%`**, Stage-1 cool peak **`4,748.67`** `53.86 TF` `+0.53%`; `SConvMlp 5.76 -> 3.41 ms` `-2.35 ms`, `ResidualMlp 20.24 -> 19.62 ms` `-0.63 ms`, `MoeSerialCombine 8.94 -> 8.79 ms`) — **NEW RECORD!**
+  - **`B=16 Decode (exact / turbo-safe)`**: `614.55 ->` **`616.24 tok/s`** (`+0.27%`) | `754.08 ->` **`755.25 tok/s`** (`+0.16%`) — **2 NEW RECORDS!**
+  - **`B=1 Plain & --dspark` (ALL UP)**: `b1_exact 67.21 -> 67.27` (`+0.09%`), `b1_turbo 83.98 -> 84.18` (`+0.24%`), `dspark_exact 103.36 -> 103.49` (`+0.13%`), `dspark_turbo 124.40 -> 124.49` (`+0.07%`).
+
+
+
+
 
 
 

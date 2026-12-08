@@ -87,6 +87,9 @@ constant static constexpr uint32_t INK5_ARGS_FLAG_SUBSTAGE_MLP  = (1u << 16);
 constant static constexpr uint32_t INK5_ARGS_FLAG_MC_RESIDUAL       = (1u << 13);
 // Local Exp #63 flag bit: fuse M >= 2 parallel SConvAttn directly into ResidualAddCommitAttn (0 ULP, -48 disp/bar)
 constant static constexpr uint32_t INK5_ARGS_FLAG_FUSE_PAR_SCONV_ATTN = (1u << 14);
+// Local Exp #72 flag bits: race-free fused M > 16 SConvMlp via dead off_router_logits (0 ULP, -23 disp/bar)
+constant static constexpr uint32_t INK5_ARGS_FLAG_FUSE_PAR_SCONV_MLP    = (1u << 17);
+constant static constexpr uint32_t INK5_ARGS_FLAG_COMMIT_PREV_SCONV_MLP = (1u << 18);
 
 inline device float* ink5_mc_part1_ptr(constant Ink5VisitArgs& args) {
     return reinterpret_cast<device float*>(reinterpret_cast<device uchar*>(args.va_q_buf) + 32768ull);
@@ -4032,10 +4035,12 @@ inline void ink5_residual_add_commit_impl(
         }
     }
 
-    // Optional fused single-token SConvAttn / SConvMlp OR fused M>=2 parallel SConvAttn in registers (0 ULP!)
-    const bool fuse_sconv    = ((args.flags & INK5_ARGS_FLAG_FUSE_SCONV_RES) != 0u);
-    const bool par_sconv     = (!fuse_sconv) && ((args.flags & INK5_ARGS_FLAG_PARALLEL_SCONV) != 0u);
-    const bool fuse_par_attn = (!is_post_mlp) && par_sconv && ((args.flags & INK5_ARGS_FLAG_FUSE_PAR_SCONV_ATTN) != 0u);
+    // Optional fused single-token SConvAttn / SConvMlp OR fused M>=2 parallel SConvAttn / M>16 SConvMlp in registers (0 ULP!)
+    const bool fuse_sconv   = ((args.flags & INK5_ARGS_FLAG_FUSE_SCONV_RES) != 0u);
+    const bool par_sconv    = (!fuse_sconv) && ((args.flags & INK5_ARGS_FLAG_PARALLEL_SCONV) != 0u);
+    const bool fuse_par_cur = par_sconv && (is_post_mlp
+        ? (((args.flags & INK5_ARGS_FLAG_FUSE_PAR_SCONV_MLP) != 0u) && (args.va_router_logits != nullptr))
+        : ((args.flags & INK5_ARGS_FLAG_FUSE_PAR_SCONV_ATTN) != 0u));
     device const float* delta = par_sconv
         ? ink5_attnres_block_cptr(blocks, 6u, tok, M)
         : (ink5_as_cptr<float>(args.va_sublayer_out) + uint64_t(tok) * uint64_t(INK5_D_MODEL));
@@ -4072,25 +4077,39 @@ inline void ink5_residual_add_commit_impl(
             }
             d_vals[i] = float(bfloat(y));
         }
-    } else if (fuse_par_attn) {
+    } else if (fuse_par_cur) {
+        const uint32_t conv_idx      = is_post_mlp ? 3u : 2u;
         device const float* sub_out  = ink5_as_cptr<float>(args.va_sublayer_out);
-        device const bfloat* sconv_w = ink5_as_cptr<bfloat>(desc.va_attn_sconv);
+        device const bfloat* sconv_w = ink5_as_cptr<bfloat>(is_post_mlp ? desc.va_mlp_sconv : desc.va_attn_sconv);
         device bfloat* state_base    = (!same3 || (!same1 && is_run_end))
-            ? ink5_sconv_state_ptr(kv_meta, seq_id, uint32_t(desc.sconv_state_idx), 2u)
+            ? ink5_sconv_state_ptr(kv_meta, seq_id, uint32_t(desc.sconv_state_idx), conv_idx)
             : nullptr;
-        device bfloat2* stash01 = (same1 && is_run_end)
+        device bfloat2* stash01 = (!is_post_mlp && same1 && is_run_end)
             ? reinterpret_cast<device bfloat2*>(ink5_pass_gate_m_ptr(args, 1u, tok, M))
             : nullptr;
-        device bfloat* stash2 = (same1 && is_run_end)
+        device bfloat* stash2 = (!is_post_mlp && same1 && is_run_end)
             ? reinterpret_cast<device bfloat*>(ink5_pass_gate_m_ptr(args, 2u, tok, M))
             : nullptr;
+        device uchar* mlp_stash_raw = (is_post_mlp && same1 && is_run_end)
+            ? reinterpret_cast<device uchar*>(ink5_as_ptr<float>(args.va_router_logits))
+            : nullptr;
+        device uint32_t* mlp_hdr = (mlp_stash_raw != nullptr)
+            ? reinterpret_cast<device uint32_t*>(mlp_stash_raw)
+            : nullptr;
+        device bfloat* mlp_st = (mlp_stash_raw != nullptr)
+            ? reinterpret_cast<device bfloat*>(mlp_stash_raw + 16ull)
+            : nullptr;
+        if (mlp_hdr != nullptr && tid == 0u) {
+            mlp_hdr[0] = uint32_t(desc.sconv_state_idx);
+            mlp_hdr[1] = same2 ? 1u : 0u;
+        }
         for (uint32_t i = 0u; i < N_ELEMS; ++i) {
             const uint32_t d = uint32_t(tid) + i * STRIDE;
             const float xt   = sub_out[uint64_t(tok) * uint64_t(INK5_D_MODEL) + uint64_t(d)];
             if (args.va_sconv_trace != nullptr && uint32_t(desc.sconv_state_idx) < 48u) {
                 device bfloat* tr = ink5_as_ptr<bfloat>(args.va_sconv_trace)
                                   + (uint64_t(desc.sconv_state_idx) * uint64_t(M) + uint64_t(tok)) * 6656ull;
-                tr[2048u + d] = bfloat(xt);
+                tr[(is_post_mlp ? 4352u : 2048u) + d] = bfloat(xt);
             }
             const float w0 = float(sconv_w[d * 4u + 0u]);
             const float w1 = float(sconv_w[d * 4u + 1u]);
@@ -4119,8 +4138,14 @@ inline void ink5_residual_add_commit_impl(
                 st_d[1] = bfloat(h2);
                 st_d[2] = bfloat(xt);
             } else if (same1 && is_run_end) {
-                stash01[d] = bfloat2(bfloat(h1), bfloat(h2));
-                stash2[d]  = bfloat(xt);
+                if (is_post_mlp) {
+                    mlp_st[d]                     = bfloat(h1);
+                    mlp_st[INK5_D_MODEL + d]      = bfloat(h2);
+                    mlp_st[2u * INK5_D_MODEL + d] = bfloat(xt);
+                } else {
+                    stash01[d] = bfloat2(bfloat(h1), bfloat(h2));
+                    stash2[d]  = bfloat(xt);
+                }
             }
         }
     } else {
@@ -4132,7 +4157,7 @@ inline void ink5_residual_add_commit_impl(
 
     // Race-free deferred attn_sconv/mlp_sconv state commit for multi-token runs (run_len >= 2):
     if (par_sconv && same1 && is_run_end) {
-        if (!fuse_par_attn) {
+        if (!fuse_par_cur) {
             const uint32_t conv_idx = is_post_mlp ? 3u : 2u;
             device bfloat* st_base  = ink5_sconv_state_ptr(kv_meta, seq_id, uint32_t(desc.sconv_state_idx), conv_idx);
             device const bfloat2* st01 = reinterpret_cast<device const bfloat2*>(ink5_attnres_block_cptr(blocks, 5u, tok, M));
@@ -4160,6 +4185,26 @@ inline void ink5_residual_add_commit_impl(
                     st_d[0] = p01.x;
                     st_d[1] = p01.y;
                     st_d[2] = a2[d];
+                }
+            }
+        }
+        if (!is_post_mlp && ((args.flags & INK5_ARGS_FLAG_COMMIT_PREV_SCONV_MLP) != 0u) &&
+            args.va_router_logits != nullptr)
+        {
+            device const uchar* mlp_stash_raw = reinterpret_cast<device const uchar*>(
+                ink5_as_cptr<float>(args.va_router_logits));
+            device const uint32_t* mlp_hdr = reinterpret_cast<device const uint32_t*>(mlp_stash_raw);
+            device const bfloat*   mlp_st  = reinterpret_cast<device const bfloat*>(mlp_stash_raw + 16ull);
+            const uint32_t prev_idx   = mlp_hdr[0];
+            const bool     prev_same2 = (mlp_hdr[1] != 0u);
+            device bfloat* st_mlp     = ink5_sconv_state_ptr(kv_meta, seq_id, prev_idx, 3u);
+            if (st_mlp != nullptr) {
+                for (uint32_t i = 0u; i < N_ELEMS; ++i) {
+                    uint32_t d = uint32_t(tid) + i * STRIDE;
+                    device bfloat* st_d = st_mlp + uint64_t(d) * 3u;
+                    st_d[0] = prev_same2 ? mlp_st[d] : st_d[2];
+                    st_d[1] = mlp_st[INK5_D_MODEL + d];
+                    st_d[2] = mlp_st[2u * INK5_D_MODEL + d];
                 }
             }
         }
