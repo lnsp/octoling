@@ -3423,55 +3423,55 @@ inline void ink5_build_moe_plan_128t(
     uint32_t cnt = 0u;
 
     if (M <= 8u) {
-        // Fast Decode2Pass path (total_slots <= 64): direct count + scatter, skip unused 28-barrier Hot bitonic sort!
+        // Fast Decode2Pass path (total_slots <= 64): 1-barrier 4-warp SIMD prefix scan + direct scatter (0 serial loops!)
+        uint32_t off_excl = 0u, act_excl = 0u;
         if (tid < INK5_N_EXPERTS) {
             for (uint32_t s = 0u; s < total_slots; ++s) {
                 const uint32_t e_s = use_sh_topk ? s_topk_ids[s] : topk_ids[s];
-                if (e_s == uint32_t(tid)) {
-                    ++cnt;
-                }
+                if (e_s == uint32_t(tid)) ++cnt;
             }
-            s_counts[tid]      = cnt;
             expert_counts[tid] = cnt;
+            const uint32_t is_act  = (cnt > 0u) ? 1u : 0u;
+            const uint32_t is_med  = (cnt >= 4u) ? 1u : 0u;
+            const uint32_t is_cold = (cnt >= 1u && cnt < 4u) ? 1u : 0u;
+            off_excl = simd_prefix_exclusive_sum(cnt);
+            act_excl = simd_prefix_exclusive_sum(is_act);
+            const uint32_t med_s  = simd_sum(is_med);
+            const uint32_t cold_s = simd_sum(is_cold);
+            if (lane_id == 31u) {
+                s_offsets[0u  + sg_id] = off_excl + cnt;
+                s_offsets[4u  + sg_id] = act_excl + is_act;
+                s_offsets[8u  + sg_id] = med_s;
+                s_offsets[12u + sg_id] = cold_s;
+            }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        if (tid == 0u) {
-            uint32_t running = 0u;
-            for (uint32_t e = 0u; e < INK5_N_EXPERTS; ++e) {
-                s_offsets[e]      = running;
-                expert_offsets[e] = running;
-                running += s_counts[e];
+        if (tid < INK5_N_EXPERTS) {
+            uint32_t warp_off = 0u, warp_act = 0u;
+            for (ushort w = 0u; w < sg_id; ++w) {
+                warp_off += s_offsets[0u + w];
+                warp_act += s_offsets[4u + w];
             }
-            s_offsets[INK5_N_EXPERTS]      = running;
-            expert_offsets[INK5_N_EXPERTS] = running;
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-
-        if (tid < INK5_N_EXPERTS && cnt > 0u) {
-            uint32_t cursor = s_offsets[tid];
-            for (uint32_t s = 0u; s < total_slots; ++s) {
-                const uint32_t e_s = use_sh_topk ? s_topk_ids[s] : topk_ids[s];
-                if (e_s == uint32_t(tid)) {
-                    sorted_slots[cursor++] = s; // s == (tok << 3) | sl
+            const uint32_t my_off = warp_off + off_excl;
+            expert_offsets[tid] = my_off;
+            if (tid == 127u) {
+                expert_offsets[INK5_N_EXPERTS] = my_off + cnt;
+            }
+            if (cnt > 0u) {
+                bucket_ids[warp_act + act_excl] = uint32_t(tid);
+                uint32_t cursor = my_off;
+                for (uint32_t s = 0u; s < total_slots; ++s) {
+                    const uint32_t e_s = use_sh_topk ? s_topk_ids[s] : topk_ids[s];
+                    if (e_s == uint32_t(tid)) sorted_slots[cursor++] = s;
                 }
             }
         }
-
         if (tid == 0u) {
-            uint32_t n_med = 0u, n_cold = 0u, out_idx = 0u;
-            for (uint32_t e = 0u; e < INK5_N_EXPERTS; ++e) {
-                uint32_t c_e = s_counts[e];
-                if (c_e > 0u) {
-                    bucket_ids[out_idx++] = e;
-                    if (c_e >= 4u) ++n_med;
-                    else           ++n_cold;
-                }
-            }
-            const uint32_t c2a_n_blks =
-                (desc.expert_quant_format == INK5_EXPERT_FMT_NVFP4_32x64) ? 36u : 18u;
-            const uint32_t c2b_n_blks =
-                (desc.expert_quant_format == INK5_EXPERT_FMT_NVFP4_32x64) ? 72u : 36u;
+            const uint32_t n_med  = s_offsets[8]  + s_offsets[9]  + s_offsets[10] + s_offsets[11];
+            const uint32_t n_cold = s_offsets[12] + s_offsets[13] + s_offsets[14] + s_offsets[15];
+            const uint32_t c2a_n_blks = (desc.expert_quant_format == INK5_EXPERT_FMT_NVFP4_32x64) ? 36u : 18u;
+            const uint32_t c2b_n_blks = (desc.expert_quant_format == INK5_EXPERT_FMT_NVFP4_32x64) ? 72u : 36u;
             plan->num_tokens         = M;
             plan->regime             = INK5_MOE_REGIME_DECODE_2PASS;
             plan->use_arena3_int8    = 0u;
@@ -3481,12 +3481,123 @@ inline void ink5_build_moe_plan_128t(
             plan->num_cold_experts   = n_cold;
             plan->total_hot_tiles    = 0u;
             plan->_pad_u32           = 0u;
-
             plan->decode_c2a_dispatch[0] = n_med + n_cold; plan->decode_c2a_dispatch[1] = c2a_n_blks; plan->decode_c2a_dispatch[2] = 1u;
             plan->decode_c2b_dispatch[0] = n_med + n_cold; plan->decode_c2b_dispatch[1] = c2b_n_blks; plan->decode_c2b_dispatch[2] = 1u;
             plan->cold_dispatch[0] = 0u; plan->cold_dispatch[1] = 1u; plan->cold_dispatch[2] = 1u;
             plan->med_dispatch[0]  = 0u; plan->med_dispatch[1]  = 1u; plan->med_dispatch[2]  = 1u;
             plan->hot_dispatch[0]  = 0u; plan->hot_dispatch[1]  = 1u; plan->hot_dispatch[2]  = 1u;
+        }
+        return;
+    }
+
+    if (M <= 32u) {
+        // Fast Batched path (9 <= M <= 32, total_slots <= 256, n_hot <= 28 <= 32):
+        // 4-warp SIMD prefix scan + Warp-0 zero-barrier LPT rank sort (1..2 barriers, 0 serial loops, 0 ULP!)
+        threadgroup uint32_t* sh_ids = use_sh_topk
+            ? s_topk_ids
+            : reinterpret_cast<threadgroup uint32_t*>(s_chunk_cnt);
+        if (!use_sh_topk) {
+            for (uint32_t s = uint32_t(tid); s < total_slots; s += 128u) {
+                sh_ids[s] = topk_ids[s];
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+
+        uint32_t off_excl = 0u, hot_excl = 0u, med_excl = 0u, cold_excl = 0u;
+        uint32_t is_hot_u = 0u, is_med_u = 0u, is_cold_u = 0u;
+        if (tid < INK5_N_EXPERTS) {
+            for (uint32_t s = 0u; s < total_slots; ++s) {
+                if (sh_ids[s] == uint32_t(tid)) ++cnt;
+            }
+            expert_counts[tid] = cnt;
+            is_hot_u  = (cnt >= INK5_MOE_HOT_MIN_TOKENS) ? 1u : 0u;
+            is_med_u  = (cnt >= 4u && cnt <= INK5_MOE_MED_MAX_TOKENS) ? 1u : 0u;
+            is_cold_u = (cnt >= 1u && cnt <= INK5_MOE_COLD_MAX_TOKENS) ? 1u : 0u;
+            off_excl  = simd_prefix_exclusive_sum(cnt);
+            hot_excl  = simd_prefix_exclusive_sum(is_hot_u);
+            med_excl  = simd_prefix_exclusive_sum(is_med_u);
+            cold_excl = simd_prefix_exclusive_sum(is_cold_u);
+            if (lane_id == 31u) {
+                s_offsets[0u  + sg_id] = off_excl  + cnt;
+                s_offsets[4u  + sg_id] = hot_excl  + is_hot_u;
+                s_offsets[8u  + sg_id] = med_excl  + is_med_u;
+                s_offsets[12u + sg_id] = cold_excl + is_cold_u;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        const uint32_t n_hot  = s_offsets[4]  + s_offsets[5]  + s_offsets[6]  + s_offsets[7];
+        const uint32_t n_med  = s_offsets[8]  + s_offsets[9]  + s_offsets[10] + s_offsets[11];
+        const uint32_t n_cold = s_offsets[12] + s_offsets[13] + s_offsets[14] + s_offsets[15];
+
+        if (tid < INK5_N_EXPERTS) {
+            uint32_t warp_off = 0u, warp_hot = 0u, warp_med = 0u, warp_cold = 0u;
+            for (ushort w = 0u; w < sg_id; ++w) {
+                warp_off  += s_offsets[0u  + w];
+                warp_hot  += s_offsets[4u  + w];
+                warp_med  += s_offsets[8u  + w];
+                warp_cold += s_offsets[12u + w];
+            }
+            const uint32_t my_off = warp_off + off_excl;
+            expert_offsets[tid] = my_off;
+            if (tid == 127u) {
+                expert_offsets[INK5_N_EXPERTS] = my_off + cnt;
+            }
+            if (cnt > 0u) {
+                uint32_t cursor = my_off;
+                for (uint32_t s = 0u; s < total_slots; ++s) {
+                    if (sh_ids[s] == uint32_t(tid)) sorted_slots[cursor++] = s;
+                }
+            }
+            if (is_hot_u != 0u) {
+                const uint32_t hp = warp_hot + hot_excl;
+                s_sort_cnt[hp] = cnt;
+                s_sort_id[hp]  = uint32_t(tid);
+            } else if (is_med_u != 0u) {
+                bucket_ids[n_hot + warp_med + med_excl] = uint32_t(tid);
+            } else if (is_cold_u != 0u) {
+                bucket_ids[n_hot + n_med + warp_cold + cold_excl] = uint32_t(tid);
+            }
+        }
+
+        uint32_t total_hot_tiles = 0u;
+        if (n_hot > 0u) {
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (sg_id == 0u) {
+                const bool     valid = (uint32_t(lane_id) < n_hot);
+                const uint32_t my_c  = valid ? s_sort_cnt[lane_id] : 0u;
+                const uint32_t my_e  = valid ? s_sort_id[lane_id]  : 0xFFFFFFFFu;
+                uint32_t rank = 0u;
+                for (uint32_t j = 0u; j < n_hot; ++j) {
+                    const uint32_t cj = simd_broadcast(my_c, ushort(j));
+                    const uint32_t ej = simd_broadcast(my_e, ushort(j));
+                    if ((cj > my_c) || ((cj == my_c) && (ej < my_e))) {
+                        ++rank;
+                    }
+                }
+                if (valid) {
+                    bucket_ids[rank] = my_e;
+                }
+                total_hot_tiles = simd_sum(valid ? ((my_c + 63u) / 64u) : 0u);
+            }
+        }
+
+        if (tid == 0u) {
+            plan->num_tokens         = M;
+            plan->regime             = INK5_MOE_REGIME_BATCHED;
+            plan->use_arena3_int8    = 0u; // M <= 32 < INK5_ARENA3_MIN_M (64)
+            plan->num_active_experts = n_hot + n_med + n_cold;
+            plan->num_hot_experts    = n_hot;
+            plan->num_med_experts    = n_med;
+            plan->num_cold_experts   = n_cold;
+            plan->total_hot_tiles    = total_hot_tiles;
+            plan->_pad_u32           = 0u;
+            const uint32_t n_cm = n_med + n_cold;
+            plan->decode_c2a_dispatch[0] = 0u;              plan->decode_c2a_dispatch[1] = 1u;  plan->decode_c2a_dispatch[2] = 1u;
+            plan->decode_c2b_dispatch[0] = total_hot_tiles; plan->decode_c2b_dispatch[1] = 36u; plan->decode_c2b_dispatch[2] = 1u;
+            plan->cold_dispatch[0] = n_cm;                  plan->cold_dispatch[1] = 18u;       plan->cold_dispatch[2] = 1u;
+            plan->med_dispatch[0]  = n_cm;                  plan->med_dispatch[1]  = 36u;       plan->med_dispatch[2] = 1u;
+            plan->hot_dispatch[0]  = total_hot_tiles * 2u;  plan->hot_dispatch[1]  = 18u;       plan->hot_dispatch[2] = 1u;
         }
         return;
     }
@@ -3775,7 +3886,7 @@ kernel void inkling_moe_build_plan(
     threadgroup uint32_t s_offsets[INK5_N_EXPERTS + 1u];
     threadgroup uint32_t s_sort_cnt[INK5_N_EXPERTS];
     threadgroup uint32_t s_sort_id[INK5_N_EXPERTS];
-    threadgroup uint16_t s_chunk_cnt[32u * INK5_MOE_HIST_STRIDE]; // 8,320 B (0 bank conflicts!)
+    alignas(4) threadgroup uint16_t s_chunk_cnt[32u * INK5_MOE_HIST_STRIDE]; // 8,320 B (0 bank conflicts!)
     threadgroup uint32_t s_topk_ids[16u * INK5_TOP_K];            //   512 B (0 mem_device flushes for M <= 16!)
 
     const bool from_logits = (args.va_router_logits != nullptr && args.num_tokens <= 16u);
@@ -3802,7 +3913,7 @@ kernel void router_top8_and_indirect_plan(
     threadgroup uint32_t s_offsets[INK5_N_EXPERTS + 1u];
     threadgroup uint32_t s_sort_cnt[INK5_N_EXPERTS];
     threadgroup uint32_t s_sort_id[INK5_N_EXPERTS];
-    threadgroup uint16_t s_chunk_cnt[32u * INK5_MOE_HIST_STRIDE];
+    alignas(4) threadgroup uint16_t s_chunk_cnt[32u * INK5_MOE_HIST_STRIDE];
     threadgroup uint32_t s_topk_ids[16u * INK5_TOP_K];
 
     if (grid_tgs == 1u) {

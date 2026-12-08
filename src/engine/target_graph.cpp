@@ -758,8 +758,10 @@ Result<TargetStepResult> TargetGraph::execute_step(
           registry_->has(KernelId::PassGateNorm768)));
     const uint32_t pg_m_tiles = (M + 7u) / 8u;
     const uint32_t pg_m_tiles_large = (M + 31u) / 32u;
-    const bool use_pg_large = (M > 32u) && (registry_ != nullptr) &&
+    const bool use_pg_down_na = (M > 32u) && (registry_ != nullptr) &&
         registry_->has(KernelId::PassGateDownNA) && registry_->has(KernelId::PassGateUpNA);
+    const bool use_pg_up_na = ((M > 32u) || (M == 16u && B_seq == 16u)) && (registry_ != nullptr) &&
+        registry_->has(KernelId::PassGateUpNA);
     const size_t slot_buf_bytes =
         size_t(scratch_layout_.max_chunk_tokens) * ModelConfig::top_k * ModelConfig::d_model * sizeof(uint16_t);
     const bool trace_sconv = plan.capture_dspark_taps && (M >= 2u) && (M <= 8u) &&
@@ -1022,22 +1024,24 @@ Result<TargetStepResult> TargetGraph::execute_step(
                     dispatch_if_present(KernelId::PassGatePrep3In, {M, 1, 1}, {256, 1, 1});
                     emit_barrier();
                 }
-                if (use_pg_large) {
+                if (use_pg_down_na) {
                     dispatch_if_present(KernelId::PassGateDownNA, {6u, pg_m_tiles_large, 1u}, {128u, 1u, 1u});
-                    emit_barrier();
-                    dispatch_if_present(KernelId::PassGateUpNA, {108u, pg_m_tiles_large, 1u}, {128u, 1u, 1u});
-                    emit_barrier();
                 } else {
                     dispatch_if_present(KernelId::PassGateDown, {96, pg_m_tiles, 1}, {64, 1, 1});
-                    emit_barrier();
-                    dispatch_if_present(KernelId::PassGateUp, {108, pg_m_tiles, 1}, {128, 1, 1});
-                    emit_barrier();
                 }
+                emit_barrier();
+                if (use_pg_up_na) {
+                    dispatch_if_present(KernelId::PassGateUpNA, {108u, pg_m_tiles_large, 1u}, {128u, 1u, 1u});
+                } else {
+                    dispatch_if_present(KernelId::PassGateUp, {108, pg_m_tiles, 1}, {128, 1, 1});
+                }
+                emit_barrier();
                 if (use_mc_res) {
                     dispatch_if_present(KernelId::PassGateNorm768, {36u, 3u, 1u}, {64u, 1u, 1u});
                 } else {
-                    dispatch_if_present(use_pg_norm_768 ? KernelId::PassGateNorm768 : KernelId::PassGateNorm,
-                                        {M, 3, 1}, {use_pg_norm_768 ? 768u : 256u, 1, 1});
+                    const bool use_attn_pg_768 = use_pg_norm_768 && (M * 3u <= 40u);
+                    dispatch_if_present(use_attn_pg_768 ? KernelId::PassGateNorm768 : KernelId::PassGateNorm,
+                                        {M, 3, 1}, {use_attn_pg_768 ? 768u : 256u, 1, 1});
                 }
             } else {
                 dispatch_if_present(KernelId::PassGate3In, {M * 3, 1, 1}, {256, 1, 1});
@@ -1197,17 +1201,18 @@ Result<TargetStepResult> TargetGraph::execute_step(
         // --- Family C: MoE PassGate (coalesced split) + Router Top-8 + (!fuse_m1_topk ? MoeBuildPlan) + MoE + SConvMlp + Post-MLP Commit ---
         if (v.has_controllers) {
             if (split_pass_gate) {
-                if (use_pg_large) {
+                if (use_pg_down_na) {
                     dispatch_if_present(KernelId::PassGateDownNA, {2u, pg_m_tiles_large, 1u}, {128u, 1u, 1u});
-                    emit_barrier();
-                    dispatch_if_present(KernelId::PassGateUpNA, {36u, pg_m_tiles_large, 1u}, {128u, 1u, 1u});
-                    emit_barrier();
                 } else {
                     dispatch_if_present(KernelId::PassGateDown, {32, pg_m_tiles, 1}, {64, 1, 1});
-                    emit_barrier();
-                    dispatch_if_present(KernelId::PassGateUp, {36, pg_m_tiles, 1}, {128, 1, 1});
-                    emit_barrier();
                 }
+                emit_barrier();
+                if (use_pg_up_na) {
+                    dispatch_if_present(KernelId::PassGateUpNA, {36u, pg_m_tiles_large, 1u}, {128u, 1u, 1u});
+                } else {
+                    dispatch_if_present(KernelId::PassGateUp, {36, pg_m_tiles, 1}, {128, 1, 1});
+                }
+                emit_barrier();
                 if (use_mc_res) {
                     dispatch_if_present(KernelId::PassGateNorm768, {36u, 1u, 1u}, {64u, 1u, 1u});
                 } else {

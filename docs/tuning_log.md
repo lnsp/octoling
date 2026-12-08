@@ -1680,6 +1680,53 @@ Profiled (`StageSum` avg per 1024-token chunk): `exact` `1,508.8 ms/chunk` (`wal
   - **`B=1` Plain (`exact`)**: `67.25 ->` **`67.42 tok/s`** (`+0.25%`, `1.94×` v1 base — NEW ALL-TIME RECORD!).
   - **All Other Workloads Held**: `4K Arena 3 4,675.25` (`53.03 TF`), `B=16 exact 590.12`, `B=16 turbo 718.85`, `--dspark exact 102.39`, `--dspark turbo 123.09` (`replays=0`).
 
+---
+
+### Exp #64 — **DISCARD** (`All-8-Token 1.0x Weight-Read matmul2d<16,64> Block-8 DFlare Qkv & MLP — Stage-1 Flat/Regressed -1.40% exact / -0.43% turbo`)
+- **Base Commit**: `3ce32fd` (published `octoling` `main` root; staged `4c78e0a` in `/tmp/octoling-impl`)
+- **Changes Tested (`src/engine/pipeline_registry.cpp`, `src/engine/dspark_loop.cpp`, `shaders/gemm/inkling_dspark.metal`)**:
+  - Enabled `{128,1,1}` required TG size on `DSparkQkvCtx` & `DSparkMlp`, shrank both TGEM unions to exact `16,384 B` (engine `maxTGEM 26,640 -> 24,608 B`), added `logits_stride == 0 && tgid.x < 40` early-out in `prefill_dspark_ctx_kv`, and moved Block-8 DFlare from `2 × 4-tok` SIMD GEMV (`72` TGs `o_proj`/`down_proj`, `112` TGs `Qkv`) to `1 × 8-tok` `matmul2d<16,64>` (`36` TGs `o_proj`/`down_proj`, `56` TGs `Qkv`, `+6` `{8,1,1}` pre-norm dispatches & barriers).
+- **Stage-1 Results (`quick:dspark`, `8.53s`, `67/67` PSOs, `maxTGEM=24,608 B`, `0` NaNs, `replays=0`, `acc=70.0%`, `exact_m29`/`turbo_m29` `0 ULP` bit-identical)**:
+  - `dspark_exact`: `103.82 -> 102.37 tok/s` (**`-1.40%` REGRESS**, `[102.29..103.22]`)
+  - `dspark_turbo`: `122.47 -> 121.94 tok/s` (`-0.43%` FLAT, `[121.85..123.07]`)
+- **Root-Cause Lessons (Guardrails)**:
+  1. **Under-occupied `{36, 1, 1}` `o_proj`/`down_proj` (`0.9` TG/core, 4 cores idle, zero multi-TG latency hiding)** and `{56, 1, 1}` `Qkv` (`16`-TG tail wave) starved DRAM MLP compared to `72` / `112` TGs on the `2 × 4-tok` path.
+  2. **`+6` tiny `{8, 1, 1}` pre-norm dispatches & device barriers** per draft step (`+66` barriers/fib) + `50%` padded rows (`8/16`) on `matmul2d<16,64>` + `2` TG barriers per `K=128` W4 step offset the `2× -> 1×` weight-read reduction on `34 ms` `draft_gpu`. *(Standalone `logits_stride == 0 && tgid.x < 40` `ctx_kv` skip can be salvaged with 0 grid reduction!)*
+
+---
+
+### Exp #65 — **DISCARD** (`B=16 Triple-Strike: use_pg_large (PassGateDownNA + PassGateUpNA) + M<=32 SIMD MoeBuildPlan + fuse_pre_attn — Stage-1 Regressed -1.80% exact / -0.72% turbo`)
+- **Base Commit**: `3ce32fd` (published `octoling` `main` root)
+- **Changes Tested (`src/engine/target_graph.cpp`, `shaders/safe/inkling_safe.metal`)**:
+  - Enabled `use_pg_large` (`PassGateDownNA` + `PassGateUpNA`) for `M == 16 && B_seq == 16`.
+  - Upgraded `ink5_build_moe_plan_128t` for `M <= 8` (1-barrier 4-warp SIMD prefix scan) and added `M <= 32` fast Batched path (`s_chunk_cnt` `alignas(4)` + 4-warp SIMD prefix scan + Warp-0 zero-barrier `simd_broadcast` LPT rank sort for `n_hot <= 28`).
+  - Enabled `fuse_pre_attn` on `fuse_sconv_res` (with `fuse_sconv_fits_z1` + compact `va_x_k`/`va_x_v` packing inside `z1` to prevent the `L.off_x_v == L.off_moe_expert_out` WAR race on Global visits).
+- **Stage-1 Results (`quick:b16`, `6.58s`, `67/67` PSOs, `maxTGEM=26,640 B`, `0` NaNs, `exact_m29`/`turbo_m29` `0 ULP` bit-identical)**:
+  - `b16_exact`: `602.72 -> 591.90 tok/s` (**`-1.80%` REGRESS**, `[590.63..592.12]`, `+0.48 ms/step`)
+  - `b16_turbo`: `717.08 -> 711.92 tok/s` (`-0.72%` FLAT, `[710.24..713.42]`, `+0.16 ms/step`)
+- **Root-Cause Lessons (Guardrails)**:
+  1. **`PassGateDownNA` severe core starvation at `M == 16` (`pg_m_tiles_large == 1`)**: `PassGateDownNA` launched only **`{6, 1, 1}` = 6 TGs** for `3In` (`34/40` cores idle!) and **`{2, 1, 1}` = 2 TGs** for `MLP` (`38/40` cores idle!), each executing 144 sequential unpipelined `K=32` NA steps over `56.6 MB` of `W_down` weights across 24 visits — whereas `PassGateDown` runs `{96, 2, 1}` = 192 TGs and `{32, 2, 1}` = 64 TGs (`100%` of 40 cores!). By contrast, `PassGateUpNA` runs `{108, 1, 1}` & `{36, 1, 1}` (`90–100%` of 40 cores) and `M <= 32` `MoeBuildPlan` passed `0 ULP` on `exact_m29`/`turbo_m29`.
+  2. **Do NOT use `PassGateDownNA` (`{6,1,1}`/`{2,1,1}`) at `M <= 32` without Split-K (or pair `PassGateDown` + `PassGateUpNA` separately!)**. Also verify whether `ResidualAddCommitMlp768` (`{16,1,1}x{768}`) has register pressure when `fuse_pre_attn` is fused into it.
+
+---
+
+### Exp #67 — **KEEP** (`Zero-Starvation M<=32 Warp-Parallel SIMD MoeBuildPlan + B=16 PassGateUpNA + 1-Wave 3In PassGateNorm — NEW RECORDS: B=16 Turbo 743.27 (+3.65%), B=16 Exact 609.95 (+1.20%), DSpark Exact 105.64 (+1.75%), DSpark Turbo 124.14 (+1.36%)!`)
+- **Base Commit**: `3ce32fd` (published `octoling` `main` root; mirrored to `/tmp/octoling-impl` `main` per `#305`)
+- **Stage-1 Screening (`quick:b1,b16`, `10.55s`)**: Tested with `B=1` `inkling_dense.metal` quad-kb `WoDecode` + dual-kb `QkvgDecode` half alongside the `B=16` half. The `B=1` dense half was flat/slight dip (`b1_exact -0.24%`, `b1_turbo +0.35%`), while `B=16` won big (`b16_exact +3.36%`, `b16_turbo +3.59%`). Per Carbon's `#308` rule, reverted the flat `inkling_dense.metal` half cleanly and gated ONLY the winning `B=16`/`M<=32` half in Stage-2 `full`.
+- **Changes Kept (`src/engine/target_graph.cpp`, `shaders/safe/inkling_safe.metal`, `0` new PSOs -> `67/67`, `0` TGEM growth -> `26,640 B`, `0` dispatch/barrier count change)**:
+  - Split `use_pg_large` into `use_pg_down_na` (`M > 32`, keeping 40-core `PassGateDown` `{96,2}`/`{32,2}` at `B=16`) and `use_pg_up_na` (`M > 32 || (M == 16 && B_seq == 16)`, moving `B=16` `PassGateUp` to 1-wave `{108,1}`/`{36,1}` Ozaki 2-BF16 NA tiles).
+  - Kept `3In` `PassGateNorm` on 1-wave `{256}` when `M * 3u > 40u` (`B=16` = `48` TGs -> 1 wave instead of `40+8` 2-wave `{768}` tail; `M <= 13` unchanged).
+  - Upgraded `ink5_build_moe_plan_128t` (`M <= 8` 1-barrier 4-warp `simd_prefix_exclusive_sum`, and added `M <= 32` `1..2`-barrier 4-warp SIMD prefix scan + `alignas(4) s_chunk_cnt` + Warp-0 zero-barrier `simd_broadcast` LPT rank sort for `n_hot <= 28`, eliminating `34`-barrier bitonic sort & `512` serial `tid==0` loops).
+- **Correctness**: `0` warnings, `10/10` CTest, `67/67` MSL 4.1 PSOs (`maxTGEM = 26,640 B`), `344.77 MiB <= 350.00 MiB`, `0` NaNs; **ALL 7/7 replays `0.000000 ULP` 100% bit-identical FNV-1a hashes**; `M=29` Tier-1 golden & `M=128` Arena 3 parity 100% bit-identical; lossless `--dspark` (`replays=0`, `acc=70.0%`).
+- **Measured Performance (`3ce32fd` -> Exp #67 Stage-2 full, 3-iter medians, `44.36s` wall — 4 NEW ALL-TIME RECORDS!)**:
+  - **`B=16` Decode (`turbo-safe`)**: `717.08 ->` **`743.27 tok/s`** (**`+3.65%`, `+26.2 tok/s`, `46.45 tok/s/stream` — NEW ALL-TIME RECORD!** `MoeBuildPlan 2.31 -> 1.65 ms` `-0.66 ms`, `PassGateAttn 1.66 -> 1.60 ms`, `wall 27.14 -> 26.21 ms`!).
+  - **`B=16` Decode (`exact`)**: `602.72 ->` **`609.95 tok/s`** (**`+1.20%`, `+7.2 tok/s` — NEW ALL-TIME RECORD!** `MoeBuildPlan 2.35 -> 1.64 ms` `-0.71 ms`!).
+  - **`B=1` `--dspark` (`exact`)**: `103.82 ->` **`105.64 tok/s`** (**`+1.75%`, `+1.82 tok/s`, `acc=70.0%`, `replays=0` — NEW ALL-TIME RECORD!**).
+  - **`B=1` `--dspark` (`turbo-safe`)**: `122.47 ->` **`124.14 tok/s`** (**`+1.36%`, `+1.67 tok/s`, `DSpark wall 401.9 -> 396.0 ms`, `verify 313.9 -> 309.5 ms`, `MoeBuildPlan 1.41 -> 1.07 ms` `-0.33 ms`, `replays=0` — NEW ALL-TIME RECORD!**).
+  - **All Other Workloads Held**: `B=1 turbo 84.19 (+0.18%)`, `B=1 exact 66.65 (-0.98% thermal)`, `4K exact 3,792.55 (-0.50%)`, `4K turbo std 3,825.04 (-0.17%)`, `4K Arena 3 4,639.69 (-0.95% thermal)`.
+
+
+
 
 
 
