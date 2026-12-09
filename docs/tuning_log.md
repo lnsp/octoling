@@ -1904,6 +1904,30 @@ Profiled (`StageSum` avg per 1024-token chunk): `exact` `1,508.8 ms/chunk` (`wal
   - **`4K Prefill (turbo Arena 3)`**: `4,747.12 ->` **`4,754.21 tok/s`** (`peak 4,761.15` = **`54.00 TFLOPS`**, `exp76_clean_full` median **`4,758.80`** = `53.97 TF`, `PassGateAttn 21.65 -> 20.50 ms` `-1.15 ms/chunk`, `MoeHotNvfp4 131.12 -> 130.88 ms`) — **NEW RECORD!**
   - **`B=1 --dspark` & `B=16`**: `dspark_exact 103.23`, `dspark_turbo 125.17` (`wall 389.7 -> 388.0 ms`, `replays=0`), `b16_exact 632.14` (`StageSum 28.51->28.52 ms` flat), `b16_turbo 772.49` (`PassGateAttn/Mlp +0.00/+0.01 ms` flat).
 
+---
+
+### Exp #77 — **KEEP** (`1-Barrier 4-Warp bfloat4 DSparkAttn & float4 Argmax/Mode-2 + Full-Cacheline Vectorized Dense/LmHead NA Epilogues & Dequant Prefetch`)
+- **Base Commit**: `51af4e5`
+- **Changes (2 shader files ONLY: `shaders/gemm/inkling_dspark.metal`, `shaders/gemm/inkling_dense.metal`, 0 C++ changes)**:
+  - **Part A (`shaders/gemm/inkling_dspark.metal`)**:
+    - Replaced `dspark_attn_impl`'s per-KV-step barrier online softmax across both Block-8 and Legacy paths with `Ink5DSparkAttnTg` (`2,080 B`, `alignas(16)`) 1-barrier 4-warp KV-striped `bfloat4` online softmax (`0` barriers inside ctx/blk8 loops + single `dspark_attn_merge_store` barrier).
+    - Vectorized `dspark_markov_step_impl` argmax (`float4` scan with exact `idx < best_i` tie-breaking + scalar tail) and `dspark_full201k_head_impl` Mode-2 epilogue (`float4` loads/stores with scalar boundary `-INFINITY` guard at `r0 = 200056`).
+  - **Part B (`shaders/gemm/inkling_dense.metal`)**:
+    - Added `alignas(16)` on `Ink5DenseTg64` / `Ink5DenseTg32` (`0 B` extra TGEM); vectorized `bfloat4`/`float4` full-cacheline epilogues in `ink5_na_bf16_nt_tile_m`, `ink5_na_int8g64_nt_tile_k128_m`, `ink5_na_int8g64_nt_tile32_k128_m` (`1` pass for `M_TILE=16`), `ink5_lm_head_bf16_na_tile_m` + padding skip, and `ink5_lm_head_int8g64_na_tile_k128_m` + padding skip (preserving exact `>= 200,058` `-INFINITY` masking); added upfront `char4 c_reg[8]` / `half s_reg[8]` prefetch in `inkling_dense_dequant_int8g64`.
+- **Correctness Gate (Stage-2 `full`)**: **100% BIT-EXACT PASS**
+  - `72/72` MSL 4.1 PSOs (`compile=1.35s`, `maxTGEM=26,640 B <= 32 KiB`, `344.77 MiB <= 350 MiB`), `11/11` CTest PASS (`0.39s`), `0` warnings.
+  - **ALL 7/7 replays `0.000000 ULP` BIT-IDENTICAL**: `exact_m1=83ae2c02672ba3fa`, `exact_m8=52fae28ee31c697a`, `exact_m29=b964b99886fd1f15`, `turbo_m29=41c4115f59bdf9ed`, `turbo_m128_off=6786fd2661409ff1`, `arena3_m128_off=6786fd2661409ff1`, `arena3_m128_on=f0ad7e3344c10062`.
+  - `M=128` Arena 3 parity exact (`v47_cos=0.980063`, `kl_last=3.45e-6`, `greedy=0.9453`, `argmax=220/220`); `M=29` Tier-1 golden bit-exact (`exact 0.997005`, `turbo-safe 0.996759`, `greedy 1.0000`); lossless `--dspark` (`replays=0`, `acc=70.0%`).
+- **Performance (Stage-1 `exp77_s1` + Stage-2 `exp77_full`, ZERO Regressions — 6 New All-Time Records!)**:
+  - **`B=1 --dspark (exact, fib)`**: `103.23 ->` **`104.05 tok/s`** (**`+0.79%`**, `[104.04, 104.11]`, first ever `> 104.0`, `acc=70.0%`, `replays=0`) — **NEW RECORD!**
+  - **`B=1 --dspark (turbo-safe, fib)`**: `125.17 ->` **`126.05 tok/s`** (**`+0.70%`**, Stage-1 **`126.22`**, peak `126.31`; `draft GPU 35.2 -> 32.8 ms` **`-6.8%`**, `wall 388.0 -> 385.8 ms`, first ever `> 126.0`, `replays=0`) — **NEW RECORD!**
+  - **`B=16 Decode (turbo-safe)`**: `772.49` (#76) / `778.09` (#75) `->` **`778.29 tok/s`** (`peak 780.28`, `StageSum 23.78 ms` NEW LOW, `LmHead 0.95 -> 0.88 ms`, `Qkvg 4.13 -> 4.11 ms`) — **NEW RECORD!**
+  - **`4K Prefill (turbo Arena 3)`**: `4,754.21` (peak `4,761.15`) `->` **`4,766.00 tok/s`** (`54.05 TFLOPS`, peak `4,766.72` = `54.06 TF`, `StageSum 435.87 ms` NEW LOW, `Qkvg 66.25 -> 65.21 ms/chunk`) — **NEW RECORD!**
+  - **`4K Prefill (exact)`**: `3,901.02 ->` **`3,907.40 tok/s`** (Stage-1 `[3906.74, 3907.43]` `44.32 TF`, Stage-2 peak **`3,908.25`** `44.33 TF`, `StageSum 532.50 -> 531.55 ms`, `Qkvg 62.02 -> 60.97 ms/chunk` **`-1.06 ms/chunk`**) — **NEW RECORD!**
+  - **`4K Prefill (turbo std)`**: `3,881.75 ->` **`3,885.53 tok/s`** (`44.07 TF`, Stage-1 **`3,887.66`** `44.09 TF`) — **NEW RECORD!**
+  - **`B=1 Plain & B=16 exact`**: `b1_exact 67.64` (`+0.09%`), `b1_turbo 84.84`, `b16_exact 633.02` (`+0.14%`).
+
+
 
 
 

@@ -917,19 +917,19 @@ kernel void wo_decode_int8g64(
 #if defined(__HAVE_TENSOR__)
 
 // Shared 16 KiB TGEM union for TG-staged NA matmul2d + K=128 bfloat B staging + epilogue
-union Ink5DenseTg64 {
+union alignas(16) Ink5DenseTg64 {
     struct {
         half a[64 * 64]; // 8 KiB (stride 64 half = 128 B exact alignment!)
         half b[64 * 64]; // 8 KiB (stride 64 half = 128 B exact alignment!)
     } ab;
     bfloat b_bf16[64 * 128]; // 16 KiB exact (stride 128 bfloat = 256 B alignment -> 2 TGs/core!)
-    float  c[64 * 64];       // 16 KiB epilogue staging
+    float  c[64 * 64];       // 16 KiB epilogue staging (16-B aligned for float4)
 };
 
 // Exact 8.0 KiB TGEM union for M in 2..32 SmallNA kernels (4 TGs/core = 160 TGs/wave on M5 Max!)
-union Ink5DenseTg32 {
+union alignas(16) Ink5DenseTg32 {
     bfloat b_bf16[32 * 128]; // 8,192 B exact (stride 128 bfloat = 256 B aligned!)
-    float  c[32 * 64];       // 8,192 B exact (covers M_TILE <= 32 x N_TILE <= 64!)
+    float  c[32 * 64];       // 8,192 B exact (covers M_TILE <= 32 x N_TILE <= 64, 16-B aligned!)
 };
 static_assert(sizeof(Ink5DenseTg32) == 8192u, "Ink5DenseTg32 must be exact 8.0 KiB (4 TGs/core)");
 
@@ -980,13 +980,24 @@ inline void ink5_na_bf16_nt_tile_m(
         op.run(tA, tB, tC_tg);
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        constexpr ushort C_ELEMS = ushort(M_TILE * 64);
         device bfloat* dst = static_cast<device bfloat*>(C_out);
-        for (ushort idx = tid; idx < C_ELEMS; idx += 128u) {
-            const int32_t lm = int32_t(idx >> 6);
-            const int32_t ln = int32_t(idx & 63u);
-            if (lm < m_rem && ln < n_rem) {
-                dst[int64_t(m0 + lm) * N + (n0 + ln)] = bfloat(tg.c[idx]);
+        if (n_rem == 64 && ((N & 3) == 0) && ((n0 & 3) == 0)) {
+            threadgroup const float4* c4_tg = reinterpret_cast<threadgroup const float4*>(tg.c);
+            const uint32_t c4 = uint32_t(tid) & 15u; // 0..15 (16 lanes x bfloat4 = 128 B full cacheline!)
+            const int32_t  r0 = int32_t(tid >> 4);   // 0..7  (8 rows/iter across 128 threads)
+            for (int32_t lm = r0; lm < m_rem; lm += 8) {
+                const float4 v = c4_tg[uint32_t(lm) * 16u + c4];
+                *reinterpret_cast<device bfloat4*>(dst + int64_t(m0 + lm) * N + n0 + int32_t(c4 << 2)) =
+                    bfloat4(bfloat(v.x), bfloat(v.y), bfloat(v.z), bfloat(v.w));
+            }
+        } else {
+            constexpr ushort C_ELEMS = ushort(M_TILE * 64);
+            for (ushort idx = tid; idx < C_ELEMS; idx += 128u) {
+                const int32_t lm = int32_t(idx >> 6);
+                const int32_t ln = int32_t(idx & 63u);
+                if (lm < m_rem && ln < n_rem) {
+                    dst[int64_t(m0 + lm) * N + (n0 + ln)] = bfloat(tg.c[idx]);
+                }
             }
         }
     }
@@ -1097,29 +1108,49 @@ inline void ink5_na_int8g64_nt_tile_k128_m(
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 
-    // Store cooperative_tensor -> reused 16 KiB TGEM -> bounded write to C_out
+    // Store cooperative_tensor -> reused 16 KiB TGEM -> full-cacheline vectorized write to C_out
     tensor<threadgroup float, extents<int32_t, 64, M_TILE>, tensor_inline> tC_tg(
         tg.c, extents<int32_t, 64, M_TILE>(), array<int32_t, 2>{1, 64});
     cT.store(tC_tg);
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    constexpr ushort C_ELEMS = ushort(M_TILE * 64);
-    if (out_is_bf16) {
-        device bfloat* dst = static_cast<device bfloat*>(C_out);
-        for (ushort idx = tid; idx < C_ELEMS; idx += 128u) {
-            const int32_t lm = int32_t(idx >> 6);
-            const int32_t ln = int32_t(idx & 63u);
-            if (lm < m_rem && ln < n_rem) {
-                dst[int64_t(m0 + lm) * N + (n0 + ln)] = bfloat(tg.c[idx]);
+    if (n_rem == 64 && ((N & 3) == 0)) {
+        threadgroup const float4* c4_tg = reinterpret_cast<threadgroup const float4*>(tg.c);
+        const uint32_t c4 = uint32_t(tid) & 15u; // 0..15 (128 B BF16 or 256 B FP32 full cacheline bursts!)
+        const int32_t  r0 = int32_t(tid >> 4);   // 0..7  (8 rows/iter across 128 threads)
+        if (out_is_bf16) {
+            device bfloat* dst = static_cast<device bfloat*>(C_out);
+            for (int32_t lm = r0; lm < m_rem; lm += 8) {
+                const float4 v = c4_tg[uint32_t(lm) * 16u + c4];
+                *reinterpret_cast<device bfloat4*>(dst + int64_t(m0 + lm) * N + n0 + int32_t(c4 << 2)) =
+                    bfloat4(bfloat(v.x), bfloat(v.y), bfloat(v.z), bfloat(v.w));
+            }
+        } else {
+            device float* dst = static_cast<device float*>(C_out);
+            for (int32_t lm = r0; lm < m_rem; lm += 8) {
+                *reinterpret_cast<device float4*>(dst + int64_t(m0 + lm) * N + n0 + int32_t(c4 << 2)) =
+                    c4_tg[uint32_t(lm) * 16u + c4];
             }
         }
     } else {
-        device float* dst = static_cast<device float*>(C_out);
-        for (ushort idx = tid; idx < C_ELEMS; idx += 128u) {
-            const int32_t lm = int32_t(idx >> 6);
-            const int32_t ln = int32_t(idx & 63u);
-            if (lm < m_rem && ln < n_rem) {
-                dst[int64_t(m0 + lm) * N + (n0 + ln)] = tg.c[idx];
+        constexpr ushort C_ELEMS = ushort(M_TILE * 64);
+        if (out_is_bf16) {
+            device bfloat* dst = static_cast<device bfloat*>(C_out);
+            for (ushort idx = tid; idx < C_ELEMS; idx += 128u) {
+                const int32_t lm = int32_t(idx >> 6);
+                const int32_t ln = int32_t(idx & 63u);
+                if (lm < m_rem && ln < n_rem) {
+                    dst[int64_t(m0 + lm) * N + (n0 + ln)] = bfloat(tg.c[idx]);
+                }
+            }
+        } else {
+            device float* dst = static_cast<device float*>(C_out);
+            for (ushort idx = tid; idx < C_ELEMS; idx += 128u) {
+                const int32_t lm = int32_t(idx >> 6);
+                const int32_t ln = int32_t(idx & 63u);
+                if (lm < m_rem && ln < n_rem) {
+                    dst[int64_t(m0 + lm) * N + (n0 + ln)] = tg.c[idx];
+                }
             }
         }
     }
@@ -1436,23 +1467,43 @@ inline void ink5_na_int8g64_nt_tile32_k128_m(
     cT.store(tC_tg);
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    constexpr ushort C_ELEMS = ushort(M_TILE * 32);
-    if (out_is_bf16) {
-        device bfloat* dst = static_cast<device bfloat*>(C_out);
-        for (ushort idx = tid; idx < C_ELEMS; idx += 128u) {
-            const int32_t lm = int32_t(idx >> 5);
-            const int32_t ln = int32_t(idx & 31u);
-            if (lm < m_rem && ln < n_rem) {
-                dst[int64_t(m0 + lm) * N + (n0 + ln)] = bfloat(tg.c[idx]);
+    if (n_rem == 32 && ((N & 3) == 0)) {
+        threadgroup const float4* c4_tg = reinterpret_cast<threadgroup const float4*>(tg.c);
+        const uint32_t c4 = uint32_t(tid) & 7u; // 0..7  (8 lanes x float4 = 128 B WoProj / 64 B Qkvg!)
+        const int32_t  r0 = int32_t(tid >> 3);  // 0..15 (16 rows/iter -> 1 single pass for M_TILE=16!)
+        if (out_is_bf16) {
+            device bfloat* dst = static_cast<device bfloat*>(C_out);
+            for (int32_t lm = r0; lm < m_rem; lm += 16) {
+                const float4 v = c4_tg[uint32_t(lm) * 8u + c4];
+                *reinterpret_cast<device bfloat4*>(dst + int64_t(m0 + lm) * N + n0 + int32_t(c4 << 2)) =
+                    bfloat4(bfloat(v.x), bfloat(v.y), bfloat(v.z), bfloat(v.w));
+            }
+        } else {
+            device float* dst = static_cast<device float*>(C_out);
+            for (int32_t lm = r0; lm < m_rem; lm += 16) {
+                *reinterpret_cast<device float4*>(dst + int64_t(m0 + lm) * N + n0 + int32_t(c4 << 2)) =
+                    c4_tg[uint32_t(lm) * 8u + c4];
             }
         }
     } else {
-        device float* dst = static_cast<device float*>(C_out);
-        for (ushort idx = tid; idx < C_ELEMS; idx += 128u) {
-            const int32_t lm = int32_t(idx >> 5);
-            const int32_t ln = int32_t(idx & 31u);
-            if (lm < m_rem && ln < n_rem) {
-                dst[int64_t(m0 + lm) * N + (n0 + ln)] = tg.c[idx];
+        constexpr ushort C_ELEMS = ushort(M_TILE * 32);
+        if (out_is_bf16) {
+            device bfloat* dst = static_cast<device bfloat*>(C_out);
+            for (ushort idx = tid; idx < C_ELEMS; idx += 128u) {
+                const int32_t lm = int32_t(idx >> 5);
+                const int32_t ln = int32_t(idx & 31u);
+                if (lm < m_rem && ln < n_rem) {
+                    dst[int64_t(m0 + lm) * N + (n0 + ln)] = bfloat(tg.c[idx]);
+                }
+            }
+        } else {
+            device float* dst = static_cast<device float*>(C_out);
+            for (ushort idx = tid; idx < C_ELEMS; idx += 128u) {
+                const int32_t lm = int32_t(idx >> 5);
+                const int32_t ln = int32_t(idx & 31u);
+                if (lm < m_rem && ln < n_rem) {
+                    dst[int64_t(m0 + lm) * N + (n0 + ln)] = tg.c[idx];
+                }
             }
         }
     }
@@ -1847,13 +1898,23 @@ kernel void inkling_dense_dequant_int8g64(
     device bfloat* dst_base  = ink5_as_ptr<bfloat>(args.va_moe_slot_buf)
                              + uint64_t(n_blk) * 64ull * uint64_t(K) + uint64_t(kb) * 64ull;
 
+    char4 c_reg[8];
+    half  s_reg[8];
     #pragma unroll
     for (ushort it = 0u; it < 8u; ++it) {
         const ushort idx  = tid + it * 128u;
         const ushort ln   = idx >> 4;   // 0..63 (packet row)
         const ushort col4 = idx & 15u;  // 0..15 (char4 column)
-        const float  s    = float(sc[ln]);
-        const char4  c    = w_c4[uint32_t(ln) * 16u + uint32_t(col4)];
+        c_reg[it] = w_c4[uint32_t(ln) * 16u + uint32_t(col4)];
+        s_reg[it] = sc[ln];
+    }
+    #pragma unroll
+    for (ushort it = 0u; it < 8u; ++it) {
+        const ushort idx  = tid + it * 128u;
+        const ushort ln   = idx >> 4;   // 0..63 (packet row)
+        const ushort col4 = idx & 15u;  // 0..15 (char4 column)
+        const float  s    = float(s_reg[it]);
+        const char4  c    = c_reg[it];
         *reinterpret_cast<device bfloat4*>(dst_base + uint64_t(ln) * uint64_t(K) + uint64_t(col4 << 2)) =
             bfloat4(bfloat(float(c.x) * s), bfloat(float(c.y) * s),
                     bfloat(float(c.z) * s), bfloat(float(c.w) * s));
@@ -2291,15 +2352,41 @@ inline void ink5_lm_head_bf16_na_tile_m(
     op.run(tA, tB, tC_tg);
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    constexpr ushort C_ELEMS = ushort(M_TILE * 64);
-    for (ushort idx = tid; idx < C_ELEMS; idx += 128u) {
-        const int32_t lm = int32_t(idx >> 6);
-        const int32_t ln = int32_t(idx & 63u);
-        if (lm < m_rem && ln < n_rem) {
-            const uint32_t vid = uint32_t(n0 + ln);
-            logits_fp32[int64_t(m0 + lm) * N + int64_t(vid)] = (vid < valid_limit)
-                ? ink5_tanh_softcap(tg.c[idx], INK5_FINAL_LOGIT_SOFTCAP)
-                : -INFINITY;
+    if (n_rem == 64 && ((N & 3) == 0)) {
+        threadgroup const float4* c4_tg = reinterpret_cast<threadgroup const float4*>(tg.c);
+        const uint32_t c4   = uint32_t(tid) & 15u; // 0..15 (16 lanes x float4 = 256 B = 2 full cachelines)
+        const int32_t  r0   = int32_t(tid >> 4);   // 0..7  (8 rows/iter across 128 threads)
+        const uint32_t vid0 = uint32_t(n0) + (c4 << 2);
+        if (uint32_t(n0 + 64) <= valid_limit) {
+            for (int32_t lm = r0; lm < m_rem; lm += 8) {
+                const float4 v = c4_tg[uint32_t(lm) * 16u + c4];
+                *reinterpret_cast<device float4*>(logits_fp32 + int64_t(m0 + lm) * N + int64_t(vid0)) = float4(
+                    ink5_tanh_softcap(v.x, INK5_FINAL_LOGIT_SOFTCAP),
+                    ink5_tanh_softcap(v.y, INK5_FINAL_LOGIT_SOFTCAP),
+                    ink5_tanh_softcap(v.z, INK5_FINAL_LOGIT_SOFTCAP),
+                    ink5_tanh_softcap(v.w, INK5_FINAL_LOGIT_SOFTCAP));
+            }
+        } else {
+            for (int32_t lm = r0; lm < m_rem; lm += 8) {
+                const float4 v = c4_tg[uint32_t(lm) * 16u + c4];
+                *reinterpret_cast<device float4*>(logits_fp32 + int64_t(m0 + lm) * N + int64_t(vid0)) = float4(
+                    (vid0 + 0u < valid_limit) ? ink5_tanh_softcap(v.x, INK5_FINAL_LOGIT_SOFTCAP) : -INFINITY,
+                    (vid0 + 1u < valid_limit) ? ink5_tanh_softcap(v.y, INK5_FINAL_LOGIT_SOFTCAP) : -INFINITY,
+                    (vid0 + 2u < valid_limit) ? ink5_tanh_softcap(v.z, INK5_FINAL_LOGIT_SOFTCAP) : -INFINITY,
+                    (vid0 + 3u < valid_limit) ? ink5_tanh_softcap(v.w, INK5_FINAL_LOGIT_SOFTCAP) : -INFINITY);
+            }
+        }
+    } else {
+        constexpr ushort C_ELEMS = ushort(M_TILE * 64);
+        for (ushort idx = tid; idx < C_ELEMS; idx += 128u) {
+            const int32_t lm = int32_t(idx >> 6);
+            const int32_t ln = int32_t(idx & 63u);
+            if (lm < m_rem && ln < n_rem) {
+                const uint32_t vid = uint32_t(n0 + ln);
+                logits_fp32[int64_t(m0 + lm) * N + int64_t(vid)] = (vid < valid_limit)
+                    ? ink5_tanh_softcap(tg.c[idx], INK5_FINAL_LOGIT_SOFTCAP)
+                    : -INFINITY;
+            }
         }
     }
 }
@@ -2329,12 +2416,21 @@ kernel void inkling_lm_head_bf16_na(
     const uint32_t valid_limit = gdesc.valid_vocab_limit;
 
     if (uint32_t(n0) >= valid_limit) {
-        const ushort total = ushort(m_rem) * 64u;
-        for (ushort idx = tid; idx < total; idx += 128u) {
-            const int32_t lm = int32_t(idx >> 6);
-            const int32_t ln = int32_t(idx & 63u);
-            if (ln < n_rem) {
-                logits_fp32[int64_t(m0 + lm) * N + (n0 + ln)] = -INFINITY;
+        if (n_rem == 64 && ((N & 3) == 0)) {
+            const uint32_t c4 = uint32_t(tid) & 15u;
+            const int32_t  r0 = int32_t(tid >> 4);
+            for (int32_t lm = r0; lm < m_rem; lm += 8) {
+                *reinterpret_cast<device float4*>(logits_fp32 + int64_t(m0 + lm) * N + n0 + int32_t(c4 << 2)) =
+                    float4(-INFINITY);
+            }
+        } else {
+            const ushort total = ushort(m_rem) * 64u;
+            for (ushort idx = tid; idx < total; idx += 128u) {
+                const int32_t lm = int32_t(idx >> 6);
+                const int32_t ln = int32_t(idx & 63u);
+                if (ln < n_rem) {
+                    logits_fp32[int64_t(m0 + lm) * N + (n0 + ln)] = -INFINITY;
+                }
             }
         }
         return;
@@ -2463,15 +2559,41 @@ inline void ink5_lm_head_int8g64_na_tile_k128_m(
     cT.store(tC_tg);
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    constexpr ushort C_ELEMS = ushort(M_TILE * 64);
-    for (ushort idx = tid; idx < C_ELEMS; idx += 128u) {
-        const int32_t lm = int32_t(idx >> 6);
-        const int32_t ln = int32_t(idx & 63u);
-        if (lm < m_rem && ln < n_rem) {
-            const uint32_t vid = uint32_t(n0 + ln);
-            logits_fp32[int64_t(m0 + lm) * N + int64_t(vid)] = (vid < valid_limit)
-                ? ink5_tanh_softcap(tg.c[idx], INK5_FINAL_LOGIT_SOFTCAP)
-                : -INFINITY;
+    if (n_rem == 64 && ((N & 3) == 0)) {
+        threadgroup const float4* c4_tg = reinterpret_cast<threadgroup const float4*>(tg.c);
+        const uint32_t c4   = uint32_t(tid) & 15u; // 0..15 (16 lanes x float4 = 256 B = 2 full cachelines)
+        const int32_t  r0   = int32_t(tid >> 4);   // 0..7  (8 rows/iter across 128 threads)
+        const uint32_t vid0 = uint32_t(n0) + (c4 << 2);
+        if (uint32_t(n0 + 64) <= valid_limit) {
+            for (int32_t lm = r0; lm < m_rem; lm += 8) {
+                const float4 v = c4_tg[uint32_t(lm) * 16u + c4];
+                *reinterpret_cast<device float4*>(logits_fp32 + int64_t(m0 + lm) * N + int64_t(vid0)) = float4(
+                    ink5_tanh_softcap(v.x, INK5_FINAL_LOGIT_SOFTCAP),
+                    ink5_tanh_softcap(v.y, INK5_FINAL_LOGIT_SOFTCAP),
+                    ink5_tanh_softcap(v.z, INK5_FINAL_LOGIT_SOFTCAP),
+                    ink5_tanh_softcap(v.w, INK5_FINAL_LOGIT_SOFTCAP));
+            }
+        } else {
+            for (int32_t lm = r0; lm < m_rem; lm += 8) {
+                const float4 v = c4_tg[uint32_t(lm) * 16u + c4];
+                *reinterpret_cast<device float4*>(logits_fp32 + int64_t(m0 + lm) * N + int64_t(vid0)) = float4(
+                    (vid0 + 0u < valid_limit) ? ink5_tanh_softcap(v.x, INK5_FINAL_LOGIT_SOFTCAP) : -INFINITY,
+                    (vid0 + 1u < valid_limit) ? ink5_tanh_softcap(v.y, INK5_FINAL_LOGIT_SOFTCAP) : -INFINITY,
+                    (vid0 + 2u < valid_limit) ? ink5_tanh_softcap(v.z, INK5_FINAL_LOGIT_SOFTCAP) : -INFINITY,
+                    (vid0 + 3u < valid_limit) ? ink5_tanh_softcap(v.w, INK5_FINAL_LOGIT_SOFTCAP) : -INFINITY);
+            }
+        }
+    } else {
+        constexpr ushort C_ELEMS = ushort(M_TILE * 64);
+        for (ushort idx = tid; idx < C_ELEMS; idx += 128u) {
+            const int32_t lm = int32_t(idx >> 6);
+            const int32_t ln = int32_t(idx & 63u);
+            if (lm < m_rem && ln < n_rem) {
+                const uint32_t vid = uint32_t(n0 + ln);
+                logits_fp32[int64_t(m0 + lm) * N + int64_t(vid)] = (vid < valid_limit)
+                    ? ink5_tanh_softcap(tg.c[idx], INK5_FINAL_LOGIT_SOFTCAP)
+                    : -INFINITY;
+            }
         }
     }
 }
@@ -2501,12 +2623,21 @@ kernel void inkling_lm_head_int8g64_na(
     const uint32_t valid_limit = gdesc.valid_vocab_limit;
 
     if (uint32_t(n0) >= valid_limit) {
-        const ushort total = ushort(m_rem) * 64u;
-        for (ushort idx = tid; idx < total; idx += 128u) {
-            const int32_t lm = int32_t(idx >> 6);
-            const int32_t ln = int32_t(idx & 63u);
-            if (ln < n_rem) {
-                logits_fp32[int64_t(m0 + lm) * N + (n0 + ln)] = -INFINITY;
+        if (n_rem == 64 && ((N & 3) == 0)) {
+            const uint32_t c4 = uint32_t(tid) & 15u;
+            const int32_t  r0 = int32_t(tid >> 4);
+            for (int32_t lm = r0; lm < m_rem; lm += 8) {
+                *reinterpret_cast<device float4*>(logits_fp32 + int64_t(m0 + lm) * N + n0 + int32_t(c4 << 2)) =
+                    float4(-INFINITY);
+            }
+        } else {
+            const ushort total = ushort(m_rem) * 64u;
+            for (ushort idx = tid; idx < total; idx += 128u) {
+                const int32_t lm = int32_t(idx >> 6);
+                const int32_t ln = int32_t(idx & 63u);
+                if (ln < n_rem) {
+                    logits_fp32[int64_t(m0 + lm) * N + (n0 + ln)] = -INFINITY;
+                }
             }
         }
         return;

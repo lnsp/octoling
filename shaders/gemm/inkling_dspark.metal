@@ -1124,19 +1124,68 @@ kernel void dspark_layer_qkv_ctx(
 
 // =============================================================================
 // 3. DSPARK 3:1 GQA ATTENTION (SWA=1024 on Layers [0,2], Global on Layer 1)
-//    Grid: (24, B, 1)  |  TG: (128, 1, 1) — 1 thread per head_dim element (128)
-//    Online FP32 softmax over [kv_start .. seq_pos] -> draft_work.attn_out[3072]
+//    Grid: (192, B, 1) Block-8 or (24, B, 1) Legacy  |  TG: (128, 1, 1) (4 warps)
+//    1-Barrier 4-Warp KV-Striped bfloat4 Online FP32 Softmax -> attn_out[3072]
 // =============================================================================
+
+struct alignas(16) Ink5DSparkAttnTg {
+    float4 o_part[4u * 32u]; // 2,048 B (4 warps x 32 lanes x float4 = 128 head_dim)
+    float  m_part[4u];       //    16 B
+    float  l_part[4u];       //    16 B -> Total 2,080 B
+};
+static_assert(sizeof(Ink5DSparkAttnTg) == 2080u, "Ink5DSparkAttnTg must be exact 2,080 B");
+
+inline void dspark_attn_merge_store(
+    float                          m_sg,
+    float                          l_sg,
+    float4                         o_sg,
+    ushort                         sgid,
+    ushort                         lane,
+    ushort                         d0,
+    device bfloat*                 o_ptr,
+    threadgroup Ink5DSparkAttnTg&  tg)
+{
+    tg.o_part[uint32_t(sgid) * 32u + uint32_t(lane)] = o_sg;
+    if (lane == 0u) {
+        tg.m_part[sgid] = m_sg;
+        tg.l_part[sgid] = l_sg;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sgid == 0u) {
+        const float m0 = tg.m_part[0u];
+        const float m1 = tg.m_part[1u];
+        const float m2 = tg.m_part[2u];
+        const float m3 = tg.m_part[3u];
+        const float m_all = max(max(m0, m1), max(m2, m3));
+        float4 out_f4 = float4(0.0f);
+        if (m_all > -INFINITY) {
+            const float w0 = (m0 > -INFINITY) ? ink5_exp(m0 - m_all) : 0.0f;
+            const float w1 = (m1 > -INFINITY) ? ink5_exp(m1 - m_all) : 0.0f;
+            const float w2 = (m2 > -INFINITY) ? ink5_exp(m2 - m_all) : 0.0f;
+            const float w3 = (m3 > -INFINITY) ? ink5_exp(m3 - m_all) : 0.0f;
+            const float l_all = (w0 * tg.l_part[0u] + w1 * tg.l_part[1u])
+                              + (w2 * tg.l_part[2u] + w3 * tg.l_part[3u]);
+            if (l_all > 0.0f) {
+                const float4 o_all = (w0 * tg.o_part[0u * 32u + uint32_t(lane)]
+                                    + w1 * tg.o_part[1u * 32u + uint32_t(lane)])
+                                   + (w2 * tg.o_part[2u * 32u + uint32_t(lane)]
+                                    + w3 * tg.o_part[3u * 32u + uint32_t(lane)]);
+                out_f4 = o_all / l_all;
+            }
+        }
+        *reinterpret_cast<device bfloat4*>(o_ptr + d0) = bfloat4(
+            bfloat(out_f4.x), bfloat(out_f4.y), bfloat(out_f4.z), bfloat(out_f4.w));
+    }
+}
 
 inline void dspark_attn_impl(
     constant Ink5GlobalDescriptor& gdesc,
     device void*                   draft_work,
     constant DSparkLayerParams&    params,
     uint2  tgid,
-    ushort tid,
     ushort sgid,
     ushort lane,
-    threadgroup float*             smem_red) // [8]
+    threadgroup Ink5DSparkAttnTg&  tg)
 {
     const uint32_t seq       = tgid.y;
     const uint32_t layer_idx = params.layer_idx;
@@ -1151,6 +1200,7 @@ inline void dspark_attn_impl(
     const uint32_t ctx_pos = (ctx_len > 0u) ? (ctx_len - 1u) : 0u;
     device uchar* work     = dspark_seq_work_ptr(draft_work, seq);
     const float scale      = 0.08838834764831845f; // 1 / sqrt(128)
+    const ushort d0        = lane * 4u;
 
     // --- Block-8 Parallel Bidirectional Attention Path (Grid {192, B, 1} = 8 * 24 TGs) ---
     if (params.va_blk8_base != nullptr) {
@@ -1168,12 +1218,12 @@ inline void dspark_attn_impl(
         device const bfloat* k_blk = reinterpret_cast<device const bfloat*>(blk8 + kDSparkBlk8KOff);
         device const bfloat* v_blk = reinterpret_cast<device const bfloat*>(blk8 + kDSparkBlk8VOff);
 
-        const float q_val = float(q_ptr[tid]);
-        float m_max = -INFINITY;
-        float l_sum = 0.0f;
-        float o_acc = 0.0f;
+        const float4 qv = ink5_bf16x4_to_float4(*reinterpret_cast<device const bfloat4*>(q_ptr + d0));
+        float  m_sg = -INFINITY;
+        float  l_sg = 0.0f;
+        float4 o_sg = float4(0.0f);
 
-        // 1. Attend over target context KV: p in [kv_start .. ctx_len)
+        // 1. Attend over target context KV: p in [kv_start .. ctx_len) — 4-warp KV-striped, 0 barriers!
         if (params.va_kv_base != nullptr && ctx_len > 0u) {
             device const bfloat* kv_layer_base = static_cast<device const bfloat*>(params.va_kv_base) +
                                                  uint64_t(seq) * kDSparkKvSeqElems +
@@ -1181,64 +1231,58 @@ inline void dspark_attn_impl(
             const uint32_t win      = (layer.is_local_swa != 0u) ? INK5_SWA_WINDOW : kDSparkKvSlots;
             const uint32_t kv_start = (ctx_len > win) ? (ctx_len - win) : 0u;
 
-            for (uint32_t p = kv_start; p < ctx_len; ++p) {
+            for (uint32_t p = kv_start + uint32_t(sgid); p < ctx_len; p += 4u) {
                 const uint32_t slot_p = p & (kDSparkKvSlots - 1u);
-                const uint64_t off    = uint64_t(slot_p) * INK5_KV_DIM + uint64_t(kv_head) * INK5_HEAD_DIM + tid;
-                const float k_val     = float(kv_layer_base[off]);
-                const float k_sq_sg   = ink5_simd_sum_f32(k_val * k_val);
-                const float qk_sg     = ink5_simd_sum_f32(q_val * k_val);
-                if (lane == 0u) {
-                    smem_red[sgid]      = k_sq_sg;
-                    smem_red[4u + sgid] = qk_sg;
-                }
-                threadgroup_barrier(mem_flags::mem_threadgroup);
-                const float k_sq  = ((smem_red[0] + smem_red[1]) + smem_red[2]) + smem_red[3];
-                const float score = (((smem_red[4] + smem_red[5]) + smem_red[6]) + smem_red[7]) * scale;
-                threadgroup_barrier(mem_flags::mem_threadgroup);
+                const uint64_t off    = uint64_t(slot_p) * INK5_KV_DIM + uint64_t(kv_head) * INK5_HEAD_DIM + uint64_t(d0);
+                const float4   kv     = ink5_bf16x4_to_float4(*reinterpret_cast<device const bfloat4*>(kv_layer_base + off));
+                const float    k_sq   = ink5_simd_sum_f32(dot(kv, kv));
                 if (k_sq == 0.0f) {
                     continue; // Skip unpopulated zero KV slots so they never dilute softmax!
                 }
-                const float v_val   = float(kv_layer_base[kDSparkKvPlaneElems + off]);
-                const float new_max = max(m_max, score);
-                const float alpha   = (m_max == -INFINITY) ? 0.0f : ink5_exp(m_max - new_max);
-                const float beta    = ink5_exp(score - new_max);
-                l_sum = l_sum * alpha + beta;
-                o_acc = o_acc * alpha + beta * v_val;
-                m_max = new_max;
+                const float  score   = ink5_simd_sum_f32(dot(qv, kv)) * scale;
+                const float4 vv      = ink5_bf16x4_to_float4(*reinterpret_cast<device const bfloat4*>(kv_layer_base + kDSparkKvPlaneElems + off));
+                const float  new_max = max(m_sg, score);
+                const float  alpha   = (m_sg == -INFINITY) ? 0.0f : ink5_exp(m_sg - new_max);
+                const float  beta    = ink5_exp(score - new_max);
+                l_sg = l_sg * alpha + beta;
+                o_sg = o_sg * alpha + beta * vv;
+                m_sg = new_max;
             }
-        } else {
+        } else if (sgid == 0u) {
             // Fallback when va_kv_base == nullptr or ctx_len == 0: include work K_ctx/V_ctx if populated
             device const bfloat* k_ctx = reinterpret_cast<device const bfloat*>(work + kOffDSparkKCtx) +
                                          uint64_t(kv_head) * INK5_HEAD_DIM;
             device const bfloat* v_ctx = reinterpret_cast<device const bfloat*>(work + kOffDSparkVCtx) +
                                          uint64_t(kv_head) * INK5_HEAD_DIM;
-            const float kc_val = float(k_ctx[tid]);
-            const float kc_sq  = ink5_tg_sum_f32(kc_val * kc_val, smem_red, sgid, lane, 4u);
+            const float4 kv    = ink5_bf16x4_to_float4(*reinterpret_cast<device const bfloat4*>(k_ctx + d0));
+            const float  kc_sq = ink5_simd_sum_f32(dot(kv, kv));
             if (kc_sq > 0.0f) {
-                const float vc_val = float(v_ctx[tid]);
-                const float score  = ink5_tg_sum_f32(q_val * kc_val, smem_red, sgid, lane, 4u) * scale;
-                m_max = score;
-                l_sum = 1.0f;
-                o_acc = vc_val;
+                const float4 vv    = ink5_bf16x4_to_float4(*reinterpret_cast<device const bfloat4*>(v_ctx + d0));
+                const float  score = ink5_simd_sum_f32(dot(qv, kv)) * scale;
+                m_sg = score;
+                l_sg = 1.0f;
+                o_sg = vv;
             }
         }
 
-        // 2. Attend bidirectionally over all 8 transient block_kv slots b_m in 0..7 (ref/inkling_ref.py:1249-1265)
-        for (uint32_t bm = 0u; bm < INK5_MTP_BLOCK_SIZE; ++bm) {
-            const uint64_t boff = uint64_t(bm) * INK5_KV_DIM + uint64_t(kv_head) * INK5_HEAD_DIM + tid;
-            const float k_val   = float(k_blk[boff]);
-            const float v_val   = float(v_blk[boff]);
-            const float score   = ink5_tg_sum_f32(q_val * k_val, smem_red, sgid, lane, 4u) * scale;
-
-            const float new_max = max(m_max, score);
-            const float alpha   = (m_max == -INFINITY) ? 0.0f : ink5_exp(m_max - new_max);
-            const float beta    = ink5_exp(score - new_max);
-            l_sum = l_sum * alpha + beta;
-            o_acc = o_acc * alpha + beta * v_val;
-            m_max = new_max;
+        // 2. Attend bidirectionally over all 8 transient block_kv slots b_m in 0..7 (4-warp striped, 0 barriers!)
+        static_assert(INK5_MTP_BLOCK_SIZE == 8u, "DSpark Block-8 striped attention expects INK5_MTP_BLOCK_SIZE == 8");
+        #pragma unroll
+        for (uint32_t pass = 0u; pass < 2u; ++pass) {
+            const uint32_t bm   = uint32_t(sgid) + pass * 4u;
+            const uint64_t boff = uint64_t(bm) * INK5_KV_DIM + uint64_t(kv_head) * INK5_HEAD_DIM + uint64_t(d0);
+            const float4   kv   = ink5_bf16x4_to_float4(*reinterpret_cast<device const bfloat4*>(k_blk + boff));
+            const float4   vv   = ink5_bf16x4_to_float4(*reinterpret_cast<device const bfloat4*>(v_blk + boff));
+            const float    score   = ink5_simd_sum_f32(dot(qv, kv)) * scale;
+            const float    new_max = max(m_sg, score);
+            const float    alpha   = (m_sg == -INFINITY) ? 0.0f : ink5_exp(m_sg - new_max);
+            const float    beta    = ink5_exp(score - new_max);
+            l_sg = l_sg * alpha + beta;
+            o_sg = o_sg * alpha + beta * vv;
+            m_sg = new_max;
         }
 
-        o_ptr[tid] = bfloat((l_sum > 0.0f) ? (o_acc / l_sum) : 0.0f);
+        dspark_attn_merge_store(m_sg, l_sg, o_sg, sgid, lane, d0, o_ptr, tg);
         return;
     }
 
@@ -1252,11 +1296,10 @@ inline void dspark_attn_impl(
     device const bfloat* q_ptr = reinterpret_cast<device const bfloat*>(work + kOffDSparkQ) + uint64_t(q_head) * INK5_HEAD_DIM;
     device bfloat*       o_ptr = reinterpret_cast<device bfloat*>(work + kOffDSparkAttnOut) + uint64_t(q_head) * INK5_HEAD_DIM;
 
-    const float q_val = float(q_ptr[tid]);
-
-    float m_max = -INFINITY;
-    float l_sum = 0.0f;
-    float o_acc = 0.0f;
+    const float4 qv = ink5_bf16x4_to_float4(*reinterpret_cast<device const bfloat4*>(q_ptr + d0));
+    float  m_sg = -INFINITY;
+    float  l_sg = 0.0f;
+    float4 o_sg = float4(0.0f);
 
     if (params.va_kv_base != nullptr) {
         device const bfloat* kv_layer_base = static_cast<device const bfloat*>(params.va_kv_base) +
@@ -1264,61 +1307,65 @@ inline void dspark_attn_impl(
                                              uint64_t(layer_idx) * kDSparkKvLayerElems;
         const uint32_t total_kv = seq_pos + 1u;
         // SWA window = 1024 on layers [0, 2]; ring-capped at kDSparkKvSlots for layer 1
-        const uint32_t win = (layer.is_local_swa != 0u) ? INK5_SWA_WINDOW : kDSparkKvSlots;
+        const uint32_t win      = (layer.is_local_swa != 0u) ? INK5_SWA_WINDOW : kDSparkKvSlots;
         const uint32_t kv_start = (total_kv > win) ? (total_kv - win) : 0u;
 
         // Include draft_work (K_ctx, V_ctx) directly whenever K_ctx/V_ctx was not written to kv_layer_base
         // (ctx_len == 0 at step 0 => ctx_len <= step_k on all steps, OR ctx_pos == seq_pos) so fused
         // target context is NEVER dropped!
-        if (ctx_len <= params.step_k || ctx_pos == seq_pos) {
+        if ((ctx_len <= params.step_k || ctx_pos == seq_pos) && sgid == 0u) {
             device const bfloat* k_ctx = reinterpret_cast<device const bfloat*>(work + kOffDSparkKCtx) + uint64_t(kv_head) * INK5_HEAD_DIM;
             device const bfloat* v_ctx = reinterpret_cast<device const bfloat*>(work + kOffDSparkVCtx) + uint64_t(kv_head) * INK5_HEAD_DIM;
-            const float kc_val = float(k_ctx[tid]);
-            const float kc_sq  = ink5_tg_sum_f32(kc_val * kc_val, smem_red, sgid, lane, 4u);
+            const float4 kv    = ink5_bf16x4_to_float4(*reinterpret_cast<device const bfloat4*>(k_ctx + d0));
+            const float  kc_sq = ink5_simd_sum_f32(dot(kv, kv));
             if (kc_sq > 0.0f) {
-                const float vc_val = float(v_ctx[tid]);
-                const float score  = ink5_tg_sum_f32(q_val * kc_val, smem_red, sgid, lane, 4u) * scale;
-                m_max = score;
-                l_sum = 1.0f;
-                o_acc = vc_val;
+                const float4 vv    = ink5_bf16x4_to_float4(*reinterpret_cast<device const bfloat4*>(v_ctx + d0));
+                const float  score = ink5_simd_sum_f32(dot(qv, kv)) * scale;
+                m_sg = score;
+                l_sg = 1.0f;
+                o_sg = vv;
             }
         }
 
-        for (uint32_t p = kv_start; p < total_kv; ++p) {
+        for (uint32_t p = kv_start + uint32_t(sgid); p < total_kv; p += 4u) {
             const uint32_t slot_p = p & (kDSparkKvSlots - 1u);
-            const uint64_t off    = uint64_t(slot_p) * INK5_KV_DIM + uint64_t(kv_head) * INK5_HEAD_DIM + tid;
-            const float k_val     = float(kv_layer_base[off]);
-            const float k_sq      = ink5_tg_sum_f32(k_val * k_val, smem_red, sgid, lane, 4u);
+            const uint64_t off    = uint64_t(slot_p) * INK5_KV_DIM + uint64_t(kv_head) * INK5_HEAD_DIM + uint64_t(d0);
+            const float4   kv     = ink5_bf16x4_to_float4(*reinterpret_cast<device const bfloat4*>(kv_layer_base + off));
+            const float    k_sq   = ink5_simd_sum_f32(dot(kv, kv));
             if (k_sq == 0.0f) {
                 continue; // Skip unpopulated zero KV slots so they never dilute softmax!
             }
-            const float v_val     = float(kv_layer_base[kDSparkKvPlaneElems + off]);
-            const float score     = ink5_tg_sum_f32(q_val * k_val, smem_red, sgid, lane, 4u) * scale;
-
-            const float new_max = max(m_max, score);
-            const float alpha   = (m_max == -INFINITY) ? 0.0f : ink5_exp(m_max - new_max);
-            const float beta    = ink5_exp(score - new_max);
-            l_sum = l_sum * alpha + beta;
-            o_acc = o_acc * alpha + beta * v_val;
-            m_max = new_max;
+            const float  score   = ink5_simd_sum_f32(dot(qv, kv)) * scale;
+            const float4 vv      = ink5_bf16x4_to_float4(*reinterpret_cast<device const bfloat4*>(kv_layer_base + kDSparkKvPlaneElems + off));
+            const float  new_max = max(m_sg, score);
+            const float  alpha   = (m_sg == -INFINITY) ? 0.0f : ink5_exp(m_sg - new_max);
+            const float  beta    = ink5_exp(score - new_max);
+            l_sg = l_sg * alpha + beta;
+            o_sg = o_sg * alpha + beta * vv;
+            m_sg = new_max;
         }
     } else {
-        // Fallback when va_kv_base == nullptr: attend over [ctx_kv, cur_kv] in draft_work
-        device const bfloat* k0 = reinterpret_cast<device const bfloat*>(work + kOffDSparkKCtx) + uint64_t(kv_head) * INK5_HEAD_DIM;
-        device const bfloat* v0 = reinterpret_cast<device const bfloat*>(work + kOffDSparkVCtx) + uint64_t(kv_head) * INK5_HEAD_DIM;
-        device const bfloat* k1 = reinterpret_cast<device const bfloat*>(work + kOffDSparkK)    + uint64_t(kv_head) * INK5_HEAD_DIM;
-        device const bfloat* v1 = reinterpret_cast<device const bfloat*>(work + kOffDSparkV)    + uint64_t(kv_head) * INK5_HEAD_DIM;
-
-        const float s0 = ink5_tg_sum_f32(q_val * float(k0[tid]), smem_red, sgid, lane, 4u) * scale;
-        const float s1 = ink5_tg_sum_f32(q_val * float(k1[tid]), smem_red, sgid, lane, 4u) * scale;
-        m_max = max(s0, s1);
-        const float e0 = ink5_exp(s0 - m_max);
-        const float e1 = ink5_exp(s1 - m_max);
-        l_sum = e0 + e1;
-        o_acc = e0 * float(v0[tid]) + e1 * float(v1[tid]);
+        // Fallback when va_kv_base == nullptr: attend over [ctx_kv, cur_kv] in draft_work (0 barriers!)
+        if (sgid == 0u) {
+            device const bfloat* k0 = reinterpret_cast<device const bfloat*>(work + kOffDSparkKCtx) + uint64_t(kv_head) * INK5_HEAD_DIM;
+            device const bfloat* v0 = reinterpret_cast<device const bfloat*>(work + kOffDSparkVCtx) + uint64_t(kv_head) * INK5_HEAD_DIM;
+            const float4 kv = ink5_bf16x4_to_float4(*reinterpret_cast<device const bfloat4*>(k0 + d0));
+            const float4 vv = ink5_bf16x4_to_float4(*reinterpret_cast<device const bfloat4*>(v0 + d0));
+            m_sg = ink5_simd_sum_f32(dot(qv, kv)) * scale;
+            l_sg = 1.0f;
+            o_sg = vv;
+        } else if (sgid == 1u) {
+            device const bfloat* k1 = reinterpret_cast<device const bfloat*>(work + kOffDSparkK) + uint64_t(kv_head) * INK5_HEAD_DIM;
+            device const bfloat* v1 = reinterpret_cast<device const bfloat*>(work + kOffDSparkV) + uint64_t(kv_head) * INK5_HEAD_DIM;
+            const float4 kv = ink5_bf16x4_to_float4(*reinterpret_cast<device const bfloat4*>(k1 + d0));
+            const float4 vv = ink5_bf16x4_to_float4(*reinterpret_cast<device const bfloat4*>(v1 + d0));
+            m_sg = ink5_simd_sum_f32(dot(qv, kv)) * scale;
+            l_sg = 1.0f;
+            o_sg = vv;
+        }
     }
 
-    o_ptr[tid] = bfloat((l_sum > 0.0f) ? (o_acc / l_sum) : 0.0f);
+    dspark_attn_merge_store(m_sg, l_sg, o_sg, sgid, lane, d0, o_ptr, tg);
 }
 
 kernel void inkling_dspark_attn(
@@ -1333,9 +1380,9 @@ kernel void inkling_dspark_attn(
     ushort sgid [[simdgroup_index_in_threadgroup]],
     ushort lane [[thread_index_in_simdgroup]])
 {
-    (void)_taps; (void)_logits; (void)_mask;
-    threadgroup float smem_red[8];
-    dspark_attn_impl(gdesc, draft_work, params, tgid, tid, sgid, lane, smem_red);
+    (void)_taps; (void)_logits; (void)_mask; (void)tid;
+    threadgroup Ink5DSparkAttnTg tg;
+    dspark_attn_impl(gdesc, draft_work, params, tgid, sgid, lane, tg);
 }
 
 kernel void dspark_attn(
@@ -1350,9 +1397,9 @@ kernel void dspark_attn(
     ushort sgid [[simdgroup_index_in_threadgroup]],
     ushort lane [[thread_index_in_simdgroup]])
 {
-    (void)_taps; (void)_logits; (void)_mask;
-    threadgroup float smem_red[8];
-    dspark_attn_impl(gdesc, draft_work, params, tgid, tid, sgid, lane, smem_red);
+    (void)_taps; (void)_logits; (void)_mask; (void)tid;
+    threadgroup Ink5DSparkAttnTg tg;
+    dspark_attn_impl(gdesc, draft_work, params, tgid, sgid, lane, tg);
 }
 
 // =============================================================================
@@ -1719,11 +1766,38 @@ inline void dspark_markov_step_impl(
 
         float best_v = -INFINITY;
         uint32_t best_i = 0xFFFFFFFFu;
-        for (uint32_t i = uint32_t(tid); i < V_limit; i += 256u) {
-            const float v = row[i];
-            if (!isnan(v) && (best_i == 0xFFFFFFFFu || v > best_v || (v == best_v && i < best_i))) {
-                best_v = v;
-                best_i = i;
+        if ((params.logits_stride & 3u) == 0u) {
+            const uint32_t vec_limit = V_limit & ~3u;
+            const uint32_t vec_cnt   = vec_limit >> 2;
+            device const float4* row4 = reinterpret_cast<device const float4*>(row);
+            for (uint32_t i4 = uint32_t(tid); i4 < vec_cnt; i4 += 256u) {
+                const float4   v4       = row4[i4];
+                const uint32_t base_idx = i4 << 2;
+                const float vals[4]     = {v4.x, v4.y, v4.z, v4.w};
+                #pragma unroll
+                for (uint32_t c = 0u; c < 4u; ++c) {
+                    const float    v   = vals[c];
+                    const uint32_t idx = base_idx + c;
+                    if (!isnan(v) && (best_i == 0xFFFFFFFFu || v > best_v || (v == best_v && idx < best_i))) {
+                        best_v = v;
+                        best_i = idx;
+                    }
+                }
+            }
+            for (uint32_t i = vec_limit + uint32_t(tid); i < V_limit; i += 256u) {
+                const float v = row[i];
+                if (!isnan(v) && (best_i == 0xFFFFFFFFu || v > best_v || (v == best_v && i < best_i))) {
+                    best_v = v;
+                    best_i = i;
+                }
+            }
+        } else {
+            for (uint32_t i = uint32_t(tid); i < V_limit; i += 256u) {
+                const float v = row[i];
+                if (!isnan(v) && (best_i == 0xFFFFFFFFu || v > best_v || (v == best_v && i < best_i))) {
+                    best_v = v;
+                    best_i = i;
+                }
             }
         }
         threadgroup uint32_t* s_idx = reinterpret_cast<threadgroup uint32_t*>(latent_sh);
@@ -2650,14 +2724,23 @@ inline void dspark_full201k_head_impl(
             const float s3 = ink5_simd_sum_f32(acc3);
 
             if (lane == 0u) {
-                const float vals[4] = {s0, s1, s2, s3};
-                #pragma unroll
-                for (uint32_t j = 0u; j < 4u; ++j) {
-                    const uint32_t vid = r0 + j;
-                    if (vid < out_limit) {
-                        out_row[vid] = (vid < valid_limit)
-                            ? ink5_tanh_softcap(base_row[vid] + vals[j], INK5_FINAL_LOGIT_SOFTCAP)
-                            : -INFINITY;
+                if (r0 + 4u <= valid_limit && r0 + 4u <= out_limit && ((params.logits_stride & 3u) == 0u)) {
+                    const float4 b4 = *reinterpret_cast<device const float4*>(base_row + r0);
+                    *reinterpret_cast<device float4*>(out_row + r0) = float4(
+                        ink5_tanh_softcap(b4.x + s0, INK5_FINAL_LOGIT_SOFTCAP),
+                        ink5_tanh_softcap(b4.y + s1, INK5_FINAL_LOGIT_SOFTCAP),
+                        ink5_tanh_softcap(b4.z + s2, INK5_FINAL_LOGIT_SOFTCAP),
+                        ink5_tanh_softcap(b4.w + s3, INK5_FINAL_LOGIT_SOFTCAP));
+                } else {
+                    const float vals[4] = {s0, s1, s2, s3};
+                    #pragma unroll
+                    for (uint32_t j = 0u; j < 4u; ++j) {
+                        const uint32_t vid = r0 + j;
+                        if (vid < out_limit) {
+                            out_row[vid] = (vid < valid_limit)
+                                ? ink5_tanh_softcap(base_row[vid] + vals[j], INK5_FINAL_LOGIT_SOFTCAP)
+                                : -INFINITY;
+                        }
                     }
                 }
             }
