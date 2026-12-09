@@ -1987,6 +1987,19 @@ Profiled (`StageSum` avg per 1024-token chunk): `exact` `1,508.8 ms/chunk` (`wal
   - Untouched paths (in noise): `b16_exact 640.10`, `b16_turbo 774.05` (cool Stage-1 `782.29`), `prefill_exact 3,926.30` (`44.53 TF`), `prefill_turbo 3,905.46`, `arena3 4,769.08` (max `4,785.14`), `b1 67.59 / 84.53`.
   - Saved `exp80_p2_full` as the new baseline.
 
+---
+
+### Exp #81 — **DISCARD** (`Warp-per-Slot Zero-Barrier MoeGatherSortedIn/QuantizeArena3In + kb+=2 MoeDecodeC2bNvfp4 total_m>=2` — Flat)
+- **Base Commit**: `acfe73f`
+- **Tested**: Part 1 `08664f0` (`inkling_moe.metal` + `target_graph.cpp` grid `{(M*8+3)/4,1,1}`), Part 2 `916d422` (`moe_decode_c2b_nvfp4_impl` `total_m == 2` / `>= 3` dual-kb).
+- **Correctness**: ALL 7/7 replays `0.000000 ULP` bit-identical for Part 1 and Part 1+2 (the flagged Part-2 FMA-contraction risk did not materialize); Arena 3 / Tier-1 unchanged.
+- **Performance (vs `exp80_p2_full` baseline)**:
+  - Part 1 (`exp81_p1`, `full:b16,arena3`): Arena 3 `4,769.08 -> 4,792.56` but StageSum only `433.42 -> 432.55 ms` (`-0.2%`, `MoeHotLast4 -0.36 ms`); below #79's cool Stage-1 `4,800`. `B=16` `640.10/774.05 -> 631.69/769.77` (`MoeHotNvfp4`, which contains the gather, `+0.07..+0.14 ms`).
+  - Part 1+2 (`exp81_p12`, `full:dspark,b1,b16`): `MoeC2bNvfp4 3.61 -> 3.59 ms` (noise), `dspark_turbo 126.57 -> 126.60`, `dspark_exact 104.26 -> 104.52`, `b1 67.84 / 84.66`, `B=16 631.10 / 768.54`.
+- **Verdict**: No measurable target win; `B=16` trended down on both runs. Reverted both files to `acfe73f`.
+- **Takeaway**: The gather/quant launches are not a meaningful cost at current shapes (`MoeHotLast4` delta `< 0.4 ms/chunk`), and `C2b` `total_m >= 2` is not DRAM-latency-bound enough for dual-kb to matter.
+
+
 
 
 
