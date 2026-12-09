@@ -1927,6 +1927,28 @@ Profiled (`StageSum` avg per 1024-token chunk): `exact` `1,508.8 ms/chunk` (`wal
   - **`4K Prefill (turbo std)`**: `3,881.75 ->` **`3,885.53 tok/s`** (`44.07 TF`, Stage-1 **`3,887.66`** `44.09 TF`) — **NEW RECORD!**
   - **`B=1 Plain & B=16 exact`**: `b1_exact 67.64` (`+0.09%`), `b1_turbo 84.84`, `b16_exact 633.02` (`+0.14%`).
 
+---
+
+### Exp #78 — **DISCARD** (`4.0 KiB bfloat4 MoeMediumSimdGemm + 4.5 KiB Ink5DecodeC2aTg Regressed Both B=16 & --dspark`)
+- **Base Commit**: `12f55b2`
+- **Changes Tested (`shaders/gemm/inkling_moe.metal` ONLY, staged `3af977b` + `344b60c`)**:
+  - **Part 1 (`3af977b`, `B=16` & `4K` ONLY)**: `Ink5MediumTg4K` (`4,096 B` `bfloat4` staging) + specialized `m_e==1/2/3..8` loops (`+1,020/-263` lines).
+  - **Part 2 (`344b60c`, `B=1` & `--dspark` ONLY)**: Shrunk `Ink5DecodeC2aTg` `9,216 B -> 4,608 B` (`bfloat4` staging + 2-half-K `total_m==2` passes).
+- **Stage-1 Fast-Screen (`exp78_s1`, `quick:b16,b1,dspark,prefill`, ice-cold `35.54s`, `72/72` PSOs, `maxTGEM=26,640 B`)**: **BOTH DISJOINT PARTS REGRESSED**
+  - **Part 2 workloads (`MoeDecodeC2a`)**:
+    - `dspark_exact`: `104.05 -> 103.51 tok/s` (**`-0.52%` REGRESS**)
+    - `dspark_turbo`: `126.05 -> 125.20 tok/s` (**`-0.67%` REGRESS**)
+    - `b1_exact`: `67.64 -> 67.59` (`-0.07%` flat) | `b1_turbo`: `84.84 -> 84.92` (`+0.09%` flat).
+  - **Part 1 workloads (`MoeMediumSimdGemm`)**:
+    - `b16_turbo`: `778.29 -> 771.58 tok/s` (**`-0.86%` REGRESS**)
+    - `b16_exact`: `640.54` (quick ref) / `633.02` (full) `-> 634.07` (`-1.0%` quick / flat full)
+    - `prefill_exact`: `3,907.40 -> 3,906.75` (`-0.02%` flat) | `prefill_turbo`: `3,887.66 -> 3,885.52` (`-0.06%` flat).
+- **Root Cause & Guardrail**:
+  - **Part 1**: Adding `+1,020` lines of specialized `m_e==1/2/3..8` paths inside `moe_medium_simd_gemm_impl` + per-read `bfloat4 -> float4` unpacks inside the inner K-loop inflated GPR pressure (lowering occupancy below `8` TGs/core despite `4.0 KiB` TGEM), regressing `B=16` by `-0.86..-1.0%`.
+  - **Part 2**: `MoeDecodeC2a` is already DRAM-BW saturated at `3` TGs/core (`9.0 KiB` TGEM), so switching to `bfloat4` inner-loop unpack + `total_m==2` 2-pass K-tiling added ALU/barrier overhead (`-0.52..-0.67%` `--dspark`). **Guardrail**: Keep `Ink5DecodeC2aTg` at `9.0 KiB` pre-converted FP32 `x_m1` and do NOT add multi-branch `m_e==1/2` codegen bloat inside `moe_medium_simd_gemm_impl`.
+- **Action**: Reverted `shaders/gemm/inkling_moe.metal` cleanly to `12f55b2`.
+
+
 
 
 
