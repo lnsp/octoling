@@ -1967,116 +1967,215 @@ kernel void inkling_attn_flash_prefill_staged_na(
             const bool     tile_has_rel = (sg_tok_cnt > 0u) && (sg_min_p < tile_end_pos + INK5_REL_EXTENT);
             bool any_rescaled = false;
 
-            #pragma unroll
-            for (uint32_t lt = 0u; lt < 2u; ++lt) {
-                const uint32_t tok_off     = sg_tok_base + lt;
-                const uint32_t r_base      = lt * 3u;
-                const bool     row_active  = (tok_off < sub_q_cnt);
-                const uint32_t pos_q       = row_active ? tg.q_pos[tok_off] : 0u;
-                const bool     tile_masked = (!row_active)
-                                          || (pos_q < kv_tile)
-                                          || (!is_global && (pos_q >= tile_end_pos + swa_w));
-                if (tile_masked) {
-                    #pragma unroll
-                    for (uint32_t g = 0u; g < 3u; ++g) {
-                        const uint32_t sg_row = sg_row_base + r_base + g;
-                        tg.p[sg_row * 64u + c0] = half(0.0h);
-                        tg.p[sg_row * 64u + c1] = half(0.0h);
-                        if (lane_id == 0u) {
-                            tg.rescale[sg_row] = 1.0f;
-                        }
-                    }
-                    continue;
-                }
+            const uint32_t pos_q0_pair = (sg_tok_cnt == 2u) ? tg.q_pos[sg_tok_base]      : 0u;
+            const uint32_t pos_q1_pair = (sg_tok_cnt == 2u) ? tg.q_pos[sg_tok_base + 1u] : 0u;
+            const bool full_rel_pair = (sg_tok_cnt == 2u)
+                                    && (rel_proj_t != nullptr)
+                                    && (kv_cnt == 64u)
+                                    && (pos_q1_pair == pos_q0_pair + 1u)
+                                    && (pos_q0_pair >= kv_tile + 63u)
+                                    && ((pos_q1_pair - kv_tile) < INK5_REL_EXTENT)
+                                    && (is_global || ((pos_q1_pair - kv_tile) < swa_w));
 
-                float rel0_a = 0.0f, rel1_a = 0.0f, rel2_a = 0.0f;
-                float rel0_b = 0.0f, rel1_b = 0.0f, rel2_b = 0.0f;
-                const bool key_valid0 = (c0 < kv_cnt) && (pos_k0 <= pos_q)
-                                     && (is_global || ((pos_q - pos_k0) < swa_w));
-                const bool key_valid1 = (c1 < kv_cnt) && (pos_k1 <= pos_q)
-                                     && (is_global || ((pos_q - pos_k1) < swa_w));
-                if (tile_has_rel) {
-                    const bool rel_valid0 = key_valid0 && ((pos_q - pos_k0) < INK5_REL_EXTENT);
-                    const bool rel_valid1 = key_valid1 && ((pos_q - pos_k1) < INK5_REL_EXTENT);
-                    if (rel_valid0 || rel_valid1) {
-                        const threadgroup bfloat* r_ptr0 = tg.r + (sg_row_base + r_base) * INK5_D_REL;
-                        const threadgroup bfloat* r_ptr1 = r_ptr0 + INK5_D_REL;
-                        const threadgroup bfloat* r_ptr2 = r_ptr1 + INK5_D_REL;
-                        const uint32_t dist0 = rel_valid0 ? (pos_q - pos_k0) : 0u;
-                        const uint32_t dist1 = rel_valid1 ? (pos_q - pos_k1) : 0u;
-                        if (rel_proj_t != nullptr) {
-                            const threadgroup bfloat4* r0_4 = reinterpret_cast<const threadgroup bfloat4*>(r_ptr0);
-                            const threadgroup bfloat4* r1_4 = reinterpret_cast<const threadgroup bfloat4*>(r_ptr1);
-                            const threadgroup bfloat4* r2_4 = reinterpret_cast<const threadgroup bfloat4*>(r_ptr2);
-                            device const bfloat4* rp0_4 = reinterpret_cast<device const bfloat4*>(
-                                rel_proj_t + uint64_t(dist0) * uint64_t(INK5_D_REL));
-                            device const bfloat4* rp1_4 = reinterpret_cast<device const bfloat4*>(
-                                rel_proj_t + uint64_t(dist1) * uint64_t(INK5_D_REL));
-                            #pragma unroll
-                            for (uint32_t qv = 0u; qv < 4u; ++qv) {
-                                const float4 a0 = float4(r0_4[qv]);
-                                const float4 a1 = float4(r1_4[qv]);
-                                const float4 a2 = float4(r2_4[qv]);
-                                if (rel_valid0) {
-                                    const float4 rp0 = float4(rp0_4[qv]);
-                                    rel0_a = (((rel0_a + (a0.x * rp0.x)) + (a0.y * rp0.y)) + (a0.z * rp0.z)) + (a0.w * rp0.w);
-                                    rel1_a = (((rel1_a + (a1.x * rp0.x)) + (a1.y * rp0.y)) + (a1.z * rp0.z)) + (a1.w * rp0.w);
-                                    rel2_a = (((rel2_a + (a2.x * rp0.x)) + (a2.y * rp0.y)) + (a2.z * rp0.z)) + (a2.w * rp0.w);
-                                }
-                                if (rel_valid1) {
-                                    const float4 rp1 = float4(rp1_4[qv]);
-                                    rel0_b = (((rel0_b + (a0.x * rp1.x)) + (a0.y * rp1.y)) + (a0.z * rp1.z)) + (a0.w * rp1.w);
-                                    rel1_b = (((rel1_b + (a1.x * rp1.x)) + (a1.y * rp1.y)) + (a1.z * rp1.z)) + (a1.w * rp1.w);
-                                    rel2_b = (((rel2_b + (a2.x * rp1.x)) + (a2.y * rp1.y)) + (a2.z * rp1.z)) + (a2.w * rp1.w);
-                                }
-                            }
-                        } else {
-                            for (uint32_t j = 0u; j < INK5_D_REL; ++j) {
-                                const float a0 = float(r_ptr0[j]);
-                                const float a1 = float(r_ptr1[j]);
-                                const float a2 = float(r_ptr2[j]);
-                                if (rel_valid0) {
-                                    const float rp0 = float(rel_proj[uint64_t(j) * uint64_t(INK5_REL_EXTENT) + uint64_t(dist0)]);
-                                    rel0_a = rel0_a + (a0 * rp0);
-                                    rel1_a = rel1_a + (a1 * rp0);
-                                    rel2_a = rel2_a + (a2 * rp0);
-                                }
-                                if (rel_valid1) {
-                                    const float rp1 = float(rel_proj[uint64_t(j) * uint64_t(INK5_REL_EXTENT) + uint64_t(dist1)]);
-                                    rel0_b = rel0_b + (a0 * rp1);
-                                    rel1_b = rel1_b + (a1 * rp1);
-                                    rel2_b = rel2_b + (a2 * rp1);
-                                }
-                            }
-                        }
+            if (full_rel_pair) {
+                // Interior unmasked contiguous query pair: derive lt=1 rel_proj_t via simd_shuffle_up (-49.2% gathers, 0 ULP!)
+                const threadgroup bfloat4* r0_4 = reinterpret_cast<const threadgroup bfloat4*>(tg.r + (sg_row_base + 0u) * INK5_D_REL);
+                const threadgroup bfloat4* r1_4 = reinterpret_cast<const threadgroup bfloat4*>(tg.r + (sg_row_base + 1u) * INK5_D_REL);
+                const threadgroup bfloat4* r2_4 = reinterpret_cast<const threadgroup bfloat4*>(tg.r + (sg_row_base + 2u) * INK5_D_REL);
+                const threadgroup bfloat4* r3_4 = reinterpret_cast<const threadgroup bfloat4*>(tg.r + (sg_row_base + 3u) * INK5_D_REL);
+                const threadgroup bfloat4* r4_4 = reinterpret_cast<const threadgroup bfloat4*>(tg.r + (sg_row_base + 4u) * INK5_D_REL);
+                const threadgroup bfloat4* r5_4 = reinterpret_cast<const threadgroup bfloat4*>(tg.r + (sg_row_base + 5u) * INK5_D_REL);
+                device const bfloat4* rp0_4   = reinterpret_cast<device const bfloat4*>(
+                    rel_proj_t + uint64_t(pos_q0_pair - pos_k0) * uint64_t(INK5_D_REL));
+                device const bfloat4* rp1_4   = reinterpret_cast<device const bfloat4*>(
+                    rel_proj_t + uint64_t(pos_q0_pair - pos_k1) * uint64_t(INK5_D_REL));
+                device const bfloat4* rp_hi_4 = reinterpret_cast<device const bfloat4*>(
+                    rel_proj_t + uint64_t(pos_q1_pair - kv_tile) * uint64_t(INK5_D_REL));
+
+                float rel0_a0 = 0.0f, rel1_a0 = 0.0f, rel2_a0 = 0.0f;
+                float rel0_b0 = 0.0f, rel1_b0 = 0.0f, rel2_b0 = 0.0f;
+                float rel0_a1 = 0.0f, rel1_a1 = 0.0f, rel2_a1 = 0.0f;
+                float rel0_b1 = 0.0f, rel1_b1 = 0.0f, rel2_b1 = 0.0f;
+
+                #pragma unroll
+                for (uint32_t qv = 0u; qv < 4u; ++qv) {
+                    const float4 rp0_0   = float4(rp0_4[qv]);
+                    const float4 rp1_0   = float4(rp1_4[qv]);
+                    float4       rp0_1   = simd_shuffle_up(rp0_0, 1);
+                    float4       rp1_1   = simd_shuffle_up(rp1_0, 1);
+                    const float4 rp0_end = simd_broadcast(rp0_0, 31);
+                    if (lane_id == 0u) {
+                        rp0_1 = float4(rp_hi_4[qv]);
+                        rp1_1 = rp0_end;
                     }
+
+                    const float4 a0 = float4(r0_4[qv]);
+                    const float4 a1 = float4(r1_4[qv]);
+                    const float4 a2 = float4(r2_4[qv]);
+                    rel0_a0 = (((rel0_a0 + (a0.x * rp0_0.x)) + (a0.y * rp0_0.y)) + (a0.z * rp0_0.z)) + (a0.w * rp0_0.w);
+                    rel1_a0 = (((rel1_a0 + (a1.x * rp0_0.x)) + (a1.y * rp0_0.y)) + (a1.z * rp0_0.z)) + (a1.w * rp0_0.w);
+                    rel2_a0 = (((rel2_a0 + (a2.x * rp0_0.x)) + (a2.y * rp0_0.y)) + (a2.z * rp0_0.z)) + (a2.w * rp0_0.w);
+                    rel0_b0 = (((rel0_b0 + (a0.x * rp1_0.x)) + (a0.y * rp1_0.y)) + (a0.z * rp1_0.z)) + (a0.w * rp1_0.w);
+                    rel1_b0 = (((rel1_b0 + (a1.x * rp1_0.x)) + (a1.y * rp1_0.y)) + (a1.z * rp1_0.z)) + (a1.w * rp1_0.w);
+                    rel2_b0 = (((rel2_b0 + (a2.x * rp1_0.x)) + (a2.y * rp1_0.y)) + (a2.z * rp1_0.z)) + (a2.w * rp1_0.w);
+
+                    const float4 b0 = float4(r3_4[qv]);
+                    const float4 b1 = float4(r4_4[qv]);
+                    const float4 b2 = float4(r5_4[qv]);
+                    rel0_a1 = (((rel0_a1 + (b0.x * rp0_1.x)) + (b0.y * rp0_1.y)) + (b0.z * rp0_1.z)) + (b0.w * rp0_1.w);
+                    rel1_a1 = (((rel1_a1 + (b1.x * rp0_1.x)) + (b1.y * rp0_1.y)) + (b1.z * rp0_1.z)) + (b1.w * rp0_1.w);
+                    rel2_a1 = (((rel2_a1 + (b2.x * rp0_1.x)) + (b2.y * rp0_1.y)) + (b2.z * rp0_1.z)) + (b2.w * rp0_1.w);
+                    rel0_b1 = (((rel0_b1 + (b0.x * rp1_1.x)) + (b0.y * rp1_1.y)) + (b0.z * rp1_1.z)) + (b0.w * rp1_1.w);
+                    rel1_b1 = (((rel1_b1 + (b1.x * rp1_1.x)) + (b1.y * rp1_1.y)) + (b1.z * rp1_1.z)) + (b1.w * rp1_1.w);
+                    rel2_b1 = (((rel2_b1 + (b2.x * rp1_1.x)) + (b2.y * rp1_1.y)) + (b2.z * rp1_1.z)) + (b2.w * rp1_1.w);
                 }
 
                 #pragma unroll
-                for (uint32_t g = 0u; g < 3u; ++g) {
-                    const uint32_t r_loc  = r_base + g;
+                for (uint32_t r_loc = 0u; r_loc < 6u; ++r_loc) {
                     const uint32_t sg_row = sg_row_base + r_loc;
-                    const float    rel_a  = (g == 0u) ? rel0_a : ((g == 1u) ? rel1_a : rel2_a);
-                    const float    rel_b  = (g == 0u) ? rel0_b : ((g == 1u) ? rel1_b : rel2_b);
-                    const float    sc0    = key_valid0 ? (tg.s[sg_row * 64u + c0] + rel_a) : -INFINITY;
-                    const float    sc1    = key_valid1 ? (tg.s[sg_row * 64u + c1] + rel_b) : -INFINITY;
-                    const float    m_tile = metal::simd_max(max(sc0, sc1));
-                    const float    m_prev = m_reg[r_loc];
-                    const float    m_new  = max(m_prev, m_tile);
+                    const float rel_a = (r_loc == 0u) ? rel0_a0 :
+                                        (r_loc == 1u) ? rel1_a0 :
+                                        (r_loc == 2u) ? rel2_a0 :
+                                        (r_loc == 3u) ? rel0_a1 :
+                                        (r_loc == 4u) ? rel1_a1 : rel2_a1;
+                    const float rel_b = (r_loc == 0u) ? rel0_b0 :
+                                        (r_loc == 1u) ? rel1_b0 :
+                                        (r_loc == 2u) ? rel2_b0 :
+                                        (r_loc == 3u) ? rel0_b1 :
+                                        (r_loc == 4u) ? rel1_b1 : rel2_b1;
+                    const float sc0    = tg.s[sg_row * 64u + c0] + rel_a;
+                    const float sc1    = tg.s[sg_row * 64u + c1] + rel_b;
+                    const float m_tile = metal::simd_max(max(sc0, sc1));
+                    const float m_prev = m_reg[r_loc];
+                    const float m_new  = max(m_prev, m_tile);
                     if (m_prev > -INFINITY && m_new > m_prev) {
                         any_rescaled = true;
                     }
-                    const float    p0     = (isfinite(sc0) && isfinite(m_new)) ? metal::fast::exp(sc0 - m_new) : 0.0f;
-                    const float    p1     = (isfinite(sc1) && isfinite(m_new)) ? metal::fast::exp(sc1 - m_new) : 0.0f;
+                    const float p0 = (isfinite(sc0) && isfinite(m_new)) ? metal::fast::exp(sc0 - m_new) : 0.0f;
+                    const float p1 = (isfinite(sc1) && isfinite(m_new)) ? metal::fast::exp(sc1 - m_new) : 0.0f;
                     tg.p[sg_row * 64u + c0] = half(p0);
                     tg.p[sg_row * 64u + c1] = half(p1);
-                    const float    l_tile  = ink5_simd_sum_f32(p0 + p1);
-                    const float    rescale = (m_prev == -INFINITY || m_new == -INFINITY)
-                                           ? 0.0f : metal::fast::exp(m_prev - m_new);
+                    const float l_tile  = ink5_simd_sum_f32(p0 + p1);
+                    const float rescale = (m_prev == -INFINITY || m_new == -INFINITY)
+                                        ? 0.0f : metal::fast::exp(m_prev - m_new);
                     l_reg[r_loc] = (l_reg[r_loc] * rescale) + l_tile;
                     m_reg[r_loc] = m_new;
                     if (lane_id == 0u) {
                         tg.rescale[sg_row] = rescale;
+                    }
+                }
+            } else {
+                #pragma unroll
+                for (uint32_t lt = 0u; lt < 2u; ++lt) {
+                    const uint32_t tok_off     = sg_tok_base + lt;
+                    const uint32_t r_base      = lt * 3u;
+                    const bool     row_active  = (tok_off < sub_q_cnt);
+                    const uint32_t pos_q       = row_active ? tg.q_pos[tok_off] : 0u;
+                    const bool     tile_masked = (!row_active)
+                                              || (pos_q < kv_tile)
+                                              || (!is_global && (pos_q >= tile_end_pos + swa_w));
+                    if (tile_masked) {
+                        #pragma unroll
+                        for (uint32_t g = 0u; g < 3u; ++g) {
+                            const uint32_t sg_row = sg_row_base + r_base + g;
+                            tg.p[sg_row * 64u + c0] = half(0.0h);
+                            tg.p[sg_row * 64u + c1] = half(0.0h);
+                            if (lane_id == 0u) {
+                                tg.rescale[sg_row] = 1.0f;
+                            }
+                        }
+                        continue;
+                    }
+
+                    float rel0_a = 0.0f, rel1_a = 0.0f, rel2_a = 0.0f;
+                    float rel0_b = 0.0f, rel1_b = 0.0f, rel2_b = 0.0f;
+                    const bool key_valid0 = (c0 < kv_cnt) && (pos_k0 <= pos_q)
+                                         && (is_global || ((pos_q - pos_k0) < swa_w));
+                    const bool key_valid1 = (c1 < kv_cnt) && (pos_k1 <= pos_q)
+                                         && (is_global || ((pos_q - pos_k1) < swa_w));
+                    if (tile_has_rel) {
+                        const bool rel_valid0 = key_valid0 && ((pos_q - pos_k0) < INK5_REL_EXTENT);
+                        const bool rel_valid1 = key_valid1 && ((pos_q - pos_k1) < INK5_REL_EXTENT);
+                        if (rel_valid0 || rel_valid1) {
+                            const threadgroup bfloat* r_ptr0 = tg.r + (sg_row_base + r_base) * INK5_D_REL;
+                            const threadgroup bfloat* r_ptr1 = r_ptr0 + INK5_D_REL;
+                            const threadgroup bfloat* r_ptr2 = r_ptr1 + INK5_D_REL;
+                            const uint32_t dist0 = rel_valid0 ? (pos_q - pos_k0) : 0u;
+                            const uint32_t dist1 = rel_valid1 ? (pos_q - pos_k1) : 0u;
+                            if (rel_proj_t != nullptr) {
+                                const threadgroup bfloat4* r0_4 = reinterpret_cast<const threadgroup bfloat4*>(r_ptr0);
+                                const threadgroup bfloat4* r1_4 = reinterpret_cast<const threadgroup bfloat4*>(r_ptr1);
+                                const threadgroup bfloat4* r2_4 = reinterpret_cast<const threadgroup bfloat4*>(r_ptr2);
+                                device const bfloat4* rp0_4 = reinterpret_cast<device const bfloat4*>(
+                                    rel_proj_t + uint64_t(dist0) * uint64_t(INK5_D_REL));
+                                device const bfloat4* rp1_4 = reinterpret_cast<device const bfloat4*>(
+                                    rel_proj_t + uint64_t(dist1) * uint64_t(INK5_D_REL));
+                                #pragma unroll
+                                for (uint32_t qv = 0u; qv < 4u; ++qv) {
+                                    const float4 a0 = float4(r0_4[qv]);
+                                    const float4 a1 = float4(r1_4[qv]);
+                                    const float4 a2 = float4(r2_4[qv]);
+                                    if (rel_valid0) {
+                                        const float4 rp0 = float4(rp0_4[qv]);
+                                        rel0_a = (((rel0_a + (a0.x * rp0.x)) + (a0.y * rp0.y)) + (a0.z * rp0.z)) + (a0.w * rp0.w);
+                                        rel1_a = (((rel1_a + (a1.x * rp0.x)) + (a1.y * rp0.y)) + (a1.z * rp0.z)) + (a1.w * rp0.w);
+                                        rel2_a = (((rel2_a + (a2.x * rp0.x)) + (a2.y * rp0.y)) + (a2.z * rp0.z)) + (a2.w * rp0.w);
+                                    }
+                                    if (rel_valid1) {
+                                        const float4 rp1 = float4(rp1_4[qv]);
+                                        rel0_b = (((rel0_b + (a0.x * rp1.x)) + (a0.y * rp1.y)) + (a0.z * rp1.z)) + (a0.w * rp1.w);
+                                        rel1_b = (((rel1_b + (a1.x * rp1.x)) + (a1.y * rp1.y)) + (a1.z * rp1.z)) + (a1.w * rp1.w);
+                                        rel2_b = (((rel2_b + (a2.x * rp1.x)) + (a2.y * rp1.y)) + (a2.z * rp1.z)) + (a2.w * rp1.w);
+                                    }
+                                }
+                            } else {
+                                for (uint32_t j = 0u; j < INK5_D_REL; ++j) {
+                                    const float a0 = float(r_ptr0[j]);
+                                    const float a1 = float(r_ptr1[j]);
+                                    const float a2 = float(r_ptr2[j]);
+                                    if (rel_valid0) {
+                                        const float rp0 = float(rel_proj[uint64_t(j) * uint64_t(INK5_REL_EXTENT) + uint64_t(dist0)]);
+                                        rel0_a = rel0_a + (a0 * rp0);
+                                        rel1_a = rel1_a + (a1 * rp0);
+                                        rel2_a = rel2_a + (a2 * rp0);
+                                    }
+                                    if (rel_valid1) {
+                                        const float rp1 = float(rel_proj[uint64_t(j) * uint64_t(INK5_REL_EXTENT) + uint64_t(dist1)]);
+                                        rel0_b = rel0_b + (a0 * rp1);
+                                        rel1_b = rel1_b + (a1 * rp1);
+                                        rel2_b = rel2_b + (a2 * rp1);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    #pragma unroll
+                    for (uint32_t g = 0u; g < 3u; ++g) {
+                        const uint32_t r_loc  = r_base + g;
+                        const uint32_t sg_row = sg_row_base + r_loc;
+                        const float    rel_a  = (g == 0u) ? rel0_a : ((g == 1u) ? rel1_a : rel2_a);
+                        const float    rel_b  = (g == 0u) ? rel0_b : ((g == 1u) ? rel1_b : rel2_b);
+                        const float    sc0    = key_valid0 ? (tg.s[sg_row * 64u + c0] + rel_a) : -INFINITY;
+                        const float    sc1    = key_valid1 ? (tg.s[sg_row * 64u + c1] + rel_b) : -INFINITY;
+                        const float    m_tile = metal::simd_max(max(sc0, sc1));
+                        const float    m_prev = m_reg[r_loc];
+                        const float    m_new  = max(m_prev, m_tile);
+                        if (m_prev > -INFINITY && m_new > m_prev) {
+                            any_rescaled = true;
+                        }
+                        const float    p0     = (isfinite(sc0) && isfinite(m_new)) ? metal::fast::exp(sc0 - m_new) : 0.0f;
+                        const float    p1     = (isfinite(sc1) && isfinite(m_new)) ? metal::fast::exp(sc1 - m_new) : 0.0f;
+                        tg.p[sg_row * 64u + c0] = half(p0);
+                        tg.p[sg_row * 64u + c1] = half(p1);
+                        const float    l_tile  = ink5_simd_sum_f32(p0 + p1);
+                        const float    rescale = (m_prev == -INFINITY || m_new == -INFINITY)
+                                               ? 0.0f : metal::fast::exp(m_prev - m_new);
+                        l_reg[r_loc] = (l_reg[r_loc] * rescale) + l_tile;
+                        m_reg[r_loc] = m_new;
+                        if (lane_id == 0u) {
+                            tg.rescale[sg_row] = rescale;
+                        }
                     }
                 }
             }
@@ -2324,17 +2423,80 @@ kernel void inkling_relpos_clip_sink_na(
         }
     } else {
         // 3. Zero-barrier 4-SG bfloat4 in-place Q scaled_l2_clip + Global log_s (tgid.x in 7..12 -> h_q in 0..23)
+        //    4-way upfront bfloat4 load-ahead hides DRAM RMW latency across 2.42 GB/4K q_buf (0.000000 ULP!)
         const uint32_t h_q = (tgid.x - 7u) * 4u + uint32_t(sg_id);
+        const bool is_glob = (desc.is_global != 0u);
         device const bfloat* q_scale_w = ink5_as_cptr<bfloat>(desc.va_q_l2_clip_scale);
         device bfloat*       q_buf     = ink5_as_ptr<bfloat>(args.va_q_buf);
         const float4 qs4 = float4(
             reinterpret_cast<device const bfloat4*>(q_scale_w + uint64_t(h_q) * uint64_t(INK5_HEAD_DIM))[lane_id]);
 
-        for (uint32_t lm = 0u; lm < uint32_t(m_rem); ++lm) {
+        uint32_t lm = 0u;
+        for (; lm + 3u < uint32_t(m_rem); lm += 4u) {
+            const uint32_t tok0 = uint32_t(m0) + lm + 0u;
+            const uint32_t tok1 = tok0 + 1u;
+            const uint32_t tok2 = tok0 + 2u;
+            const uint32_t tok3 = tok0 + 3u;
+
+            const float log_s0 = is_glob
+                ? ink5_log_scale_factor((token_pos != nullptr) ? token_pos[tok0] : tok0, INK5_LOG_SCALING_N_FLOOR, INK5_LOG_SCALING_ALPHA)
+                : 1.0f;
+            const float log_s1 = is_glob
+                ? ink5_log_scale_factor((token_pos != nullptr) ? token_pos[tok1] : tok1, INK5_LOG_SCALING_N_FLOOR, INK5_LOG_SCALING_ALPHA)
+                : 1.0f;
+            const float log_s2 = is_glob
+                ? ink5_log_scale_factor((token_pos != nullptr) ? token_pos[tok2] : tok2, INK5_LOG_SCALING_N_FLOOR, INK5_LOG_SCALING_ALPHA)
+                : 1.0f;
+            const float log_s3 = is_glob
+                ? ink5_log_scale_factor((token_pos != nullptr) ? token_pos[tok3] : tok3, INK5_LOG_SCALING_N_FLOOR, INK5_LOG_SCALING_ALPHA)
+                : 1.0f;
+
+            device bfloat4* q_ptr4_0 = reinterpret_cast<device bfloat4*>(
+                q_buf + (uint64_t(tok0) * uint64_t(INK5_N_HEADS) + uint64_t(h_q)) * uint64_t(INK5_HEAD_DIM));
+            device bfloat4* q_ptr4_1 = reinterpret_cast<device bfloat4*>(
+                q_buf + (uint64_t(tok1) * uint64_t(INK5_N_HEADS) + uint64_t(h_q)) * uint64_t(INK5_HEAD_DIM));
+            device bfloat4* q_ptr4_2 = reinterpret_cast<device bfloat4*>(
+                q_buf + (uint64_t(tok2) * uint64_t(INK5_N_HEADS) + uint64_t(h_q)) * uint64_t(INK5_HEAD_DIM));
+            device bfloat4* q_ptr4_3 = reinterpret_cast<device bfloat4*>(
+                q_buf + (uint64_t(tok3) * uint64_t(INK5_N_HEADS) + uint64_t(h_q)) * uint64_t(INK5_HEAD_DIM));
+
+            const float4 qv0 = float4(q_ptr4_0[lane_id]);
+            const float4 qv1 = float4(q_ptr4_1[lane_id]);
+            const float4 qv2 = float4(q_ptr4_2[lane_id]);
+            const float4 qv3 = float4(q_ptr4_3[lane_id]);
+
+            const float4 qs_v0 = qv0 * qs4;
+            const float4 qs_v1 = qv1 * qs4;
+            const float4 qs_v2 = qv2 * qs4;
+            const float4 qs_v3 = qv3 * qs4;
+
+            const float local_sq0 = ((qs_v0.x * qs_v0.x) + (qs_v0.y * qs_v0.y)) + ((qs_v0.z * qs_v0.z) + (qs_v0.w * qs_v0.w));
+            const float local_sq1 = ((qs_v1.x * qs_v1.x) + (qs_v1.y * qs_v1.y)) + ((qs_v1.z * qs_v1.z) + (qs_v1.w * qs_v1.w));
+            const float local_sq2 = ((qs_v2.x * qs_v2.x) + (qs_v2.y * qs_v2.y)) + ((qs_v2.z * qs_v2.z) + (qs_v2.w * qs_v2.w));
+            const float local_sq3 = ((qs_v3.x * qs_v3.x) + (qs_v3.y * qs_v3.y)) + ((qs_v3.z * qs_v3.z) + (qs_v3.w * qs_v3.w));
+
+            const float q_clip0 = ink5_l2_clip_scale(ink5_simd_sum_f32(local_sq0), INK5_QK_L2_CLIP_THRESH);
+            const float q_clip1 = ink5_l2_clip_scale(ink5_simd_sum_f32(local_sq1), INK5_QK_L2_CLIP_THRESH);
+            const float q_clip2 = ink5_l2_clip_scale(ink5_simd_sum_f32(local_sq2), INK5_QK_L2_CLIP_THRESH);
+            const float q_clip3 = ink5_l2_clip_scale(ink5_simd_sum_f32(local_sq3), INK5_QK_L2_CLIP_THRESH);
+
+            q_ptr4_0[lane_id] = bfloat4(
+                bfloat((qs_v0.x * q_clip0) * log_s0), bfloat((qs_v0.y * q_clip0) * log_s0),
+                bfloat((qs_v0.z * q_clip0) * log_s0), bfloat((qs_v0.w * q_clip0) * log_s0));
+            q_ptr4_1[lane_id] = bfloat4(
+                bfloat((qs_v1.x * q_clip1) * log_s1), bfloat((qs_v1.y * q_clip1) * log_s1),
+                bfloat((qs_v1.z * q_clip1) * log_s1), bfloat((qs_v1.w * q_clip1) * log_s1));
+            q_ptr4_2[lane_id] = bfloat4(
+                bfloat((qs_v2.x * q_clip2) * log_s2), bfloat((qs_v2.y * q_clip2) * log_s2),
+                bfloat((qs_v2.z * q_clip2) * log_s2), bfloat((qs_v2.w * q_clip2) * log_s2));
+            q_ptr4_3[lane_id] = bfloat4(
+                bfloat((qs_v3.x * q_clip3) * log_s3), bfloat((qs_v3.y * q_clip3) * log_s3),
+                bfloat((qs_v3.z * q_clip3) * log_s3), bfloat((qs_v3.w * q_clip3) * log_s3));
+        }
+        for (; lm < uint32_t(m_rem); ++lm) {
             const uint32_t tok   = uint32_t(m0) + lm;
-            const uint32_t pos   = (token_pos != nullptr) ? token_pos[tok] : tok;
-            const float    log_s = (desc.is_global != 0u)
-                ? ink5_log_scale_factor(pos, INK5_LOG_SCALING_N_FLOOR, INK5_LOG_SCALING_ALPHA)
+            const float    log_s = is_glob
+                ? ink5_log_scale_factor((token_pos != nullptr) ? token_pos[tok] : tok, INK5_LOG_SCALING_N_FLOOR, INK5_LOG_SCALING_ALPHA)
                 : 1.0f;
 
             device bfloat4* q_ptr4 = reinterpret_cast<device bfloat4*>(

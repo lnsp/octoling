@@ -1948,6 +1948,27 @@ Profiled (`StageSum` avg per 1024-token chunk): `exact` `1,508.8 ms/chunk` (`wal
   - **Part 2**: `MoeDecodeC2a` is already DRAM-BW saturated at `3` TGs/core (`9.0 KiB` TGEM), so switching to `bfloat4` inner-loop unpack + `total_m==2` 2-pass K-tiling added ALU/barrier overhead (`-0.52..-0.67%` `--dspark`). **Guardrail**: Keep `Ink5DecodeC2aTg` at `9.0 KiB` pre-converted FP32 `x_m1` and do NOT add multi-branch `m_e==1/2` codegen bloat inside `moe_medium_simd_gemm_impl`.
 - **Action**: Reverted `shaders/gemm/inkling_moe.metal` cleanly to `12f55b2`.
 
+---
+
+### Exp #79 — **KEEP** (`simd_shuffle_up Interior Rel-Bias Pair Reuse in FlashAttn + 4-Way Unrolled RelPosClipSinkNA; Dropped Register-Heavy Batched Safe Reductions`)
+- **Base Commit**: `eed4f2f` (code `12f55b2`)
+- **Changes (`shaders/attention/inkling_attn.metal` ONLY, Commit 1 `117bf9b`, `+261/-99`, 0 C++ edits)**:
+  - **Kept (`shaders/attention/inkling_attn.metal`)**:
+    - `inkling_attn_flash_prefill_staged_na`: added `full_rel_pair` fast path on unmasked interior contiguous query pairs (`pos_q1 == pos_q0 + 1`, `~88%` of `4K` SWA tiles) deriving `lt = 1`'s `rel_proj_t` vectors via `simd_shuffle_up(..., 1)` + `simd_broadcast(..., 31)` + lane-0 `rp_hi_4[qv]` (`-49.2%` scattered L1 gathers, `0 B` extra TGEM, exact FP32 sum order -> `0.000000 ULP`).
+    - `inkling_relpos_clip_sink_na` (`tgid.x in 7..12`): hoisted `is_glob` (skips `token_pos` reads on SWA) + 4-way unrolled `lm += 4u` with upfront `q_ptr4` loads (`0.000000 ULP`).
+  - **Dropped (Commit 2 `522b778`, `shaders/safe/inkling_safe.metal`, Modular Ablation)**:
+    - Batched multi-scalar `ink5_tg_sum_batch_f32` (`b_in[20]`/`b_out[20]` thread arrays + `smem_red[160]`/`[480]` widening across 16 kernels) regressed `B=16 turbo` (`779.32 -> 769.06`, `-1.3%`), `B=16 exact` (`637.94 -> 633.32`), `--dspark turbo` (`126.05 -> 125.48`), and even `4K` (`3,925 -> 3,923`, `4,800 -> 4,796`) due to GPR pressure & wider `smem_red` TGEM.
+- **Correctness Gate (Stage-2 `full`, `exp79_p1_full`)**: **100% BIT-EXACT PASS**
+  - `72/72` MSL 4.1 PSOs (`maxTGEM=26,640 B <= 32 KiB`, `344.77 MiB <= 350 MiB`), `11/11` CTest PASS (`0.39s`), `0` warnings.
+  - **ALL 7/7 replays `0.000000 ULP` BIT-IDENTICAL**: `exact_m1=83ae2c02672ba3fa`, `exact_m8=52fae28ee31c697a`, `exact_m29=b964b99886fd1f15`, `turbo_m29=41c4115f59bdf9ed`, `turbo_m128_off=6786fd2661409ff1`, `arena3_m128_off=6786fd2661409ff1`, `arena3_m128_on=f0ad7e3344c10062`.
+  - `M=128` Arena 3 parity exact (`v47_cos=0.980063`, `kl_last=3.45e-6`, `greedy=0.9453`, `argmax=220/220`); `M=29` Tier-1 golden bit-exact (`exact 0.997005`, `turbo-safe 0.996759`, `greedy 1.0000`); lossless `--dspark` (`replays=0`, `acc=70.0%`).
+- **Performance (Cool Stage-1 `exp79_p1_s1` + Stage-2 `exp79_p1_full` Stage Profile, ZERO Regressions — 5 New All-Time Records!)**:
+  - **`4K Prefill (turbo Arena 3)`**: `4,766.00 ->` **`4,799.82 tok/s`** (**`+0.71%`**, peak **`4,800.29`** = **`54.45 TFLOPS`**, first ever `> 4,800`!; `AttnSwa 65.31 -> 62.84 ms` **`-2.47 ms/chunk`**, `RelPosSink 8.84 -> 8.64 ms`, `StageSum 435.87 -> 432.99 ms` **`-2.88 ms/chunk` = `-5.76 ms/4K`**!) — **NEW RECORD!**
+  - **`4K Prefill (exact)`**: `3,907.40 ->` **`3,925.02 tok/s`** (`Stage-1 3,925.35`, peak **`3,926.44`** = **`44.53 TFLOPS`**, `+0.46%`; `AttnSwa 65.04 -> 62.59 ms` **`-2.45 ms/chunk`**, `RelPosSink 8.58 -> 8.45 ms`, `StageSum 531.55 -> 529.45 ms` first ever `< 530 ms`!) — **NEW RECORD!**
+  - **`4K Prefill (turbo std)`**: `3,887.66 ->` **`3,904.24 tok/s`** (`peak 3,906.21` = **`44.30 TFLOPS`**, `+0.43%`, first ever `> 3,900`!; `AttnSwa -> 62.77 ms`, `StageSum -> 532.59 ms`) — **NEW RECORD!**
+  - **`B=16 turbo`**: cool Stage-1 **`779.32 tok/s`** (peak **`780.92`**, `b16_exact` Stage-1 `637.94`, Stage-2 `633.54`) | **`B=1 exact`**: **`67.78`** | **`--dspark exact`**: **`104.13`**!
+
+
 
 
 
