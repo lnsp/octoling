@@ -1728,7 +1728,7 @@ Profiled (`StageSum` avg per 1024-token chunk): `exact` `1,508.8 ms/chunk` (`wal
 ---
 
 ### Exp #66 — **KEEP** (`4.0 KiB Dual-KB MoeMediumSimdGemm + Software-Pipelined Templated MoeHotNaMxfp8<64, IS_MXFP8> + Vectorized bfloat4/char4 Arena 3 Phase-2 Quant — NEW 4K Exact Record 3,859.97 tok/s (+1.78%, 43.78 TF), MoeHotLast4 -7.46 ms/2K (-25%), MoeCold -2.18 ms/2K (-28%)!`)
-- **Base Commit**: `79109df` (Exp #67 KEEP on `/tmp/octoling-impl` `main`; pre-staged `b0f8af2` from `@perf-impl-3`)
+- **Base Commit**: `79109df` (Exp #67 KEEP; pre-staged `b0f8af2`)
 - **Changes (`shaders/gemm/inkling_moe.metal` ONLY, `0` host changes, `0` new PSOs -> `67/67`, `0` TGEM growth -> `26,640 B`)**:
   - `MoeMediumSimdGemm`: upgraded `x_k_tg4` from `2.0 KiB` (`[8 * 16]`) to `4.0 KiB` (`[8 * 32]`, preserving exact `8` TGs/core = `32/32` warps/core), coalesced `bfloat4 -> float4` `128`-K staging (`-50%` TG barriers), and dual-`kb` (`kb, kb+1`) upfront weight/scale loads across all 4 K-loops (NVFP4 & 8-bit P1/P2).
   - `MoeHotNaMxfp8`: templated `moe_hot_na_mxfp8_tile<M_TILE, IS_MXFP8>` (`<16|32|64, true|false>`) and added `M_TILE == 64` software-pipelined 8-bit packet prefetch (`w_pref[16]` + `s_pref[16]` issued between Barrier 1 and `op_k128.run` in P1 & P2; exact `16.0 KiB` `Ink5Hot8BitTg` unchanged).
@@ -1747,7 +1747,7 @@ Profiled (`StageSum` avg per 1024-token chunk): `exact` `1,508.8 ms/chunk` (`wal
 ---
 
 ### Exp #68 — **DISCARD** (`DSpark ctx_kv_prefill Skip + Mode 1/2 Head Load-Ahead + Vectorized Attn KV + 2m8 FP8-K — Stage-1 Flat on --dspark (-0.13%/+0.21%) & Regressed B=1 (-1.62%/-0.70%)`)
-- **Base Commit**: `0b82035` (Exp #66 KEEP on `/tmp/octoling-impl` `main`; pre-staged `a6b92f2` from `@perf-impl-3`)
+- **Base Commit**: `0b82035` (Exp #66 KEEP; pre-staged `a6b92f2`)
 - **Changes Tested (`shaders/gemm/inkling_dspark.metal`, `shaders/attention/inkling_attn.metal`)**:
   - Skipped dead tasks `< 40` in `dspark_qkv_ctx_impl` when `params.logits_stride == 0u`.
   - Added `kb += 3` (BF16) / `kb_loc += 2` (INT8-g64) upfront load-ahead in `DSparkFull201kHead` Mode 1 and upfront `U_256` + `base_row` loads in Mode 2.
@@ -1764,7 +1764,7 @@ Profiled (`StageSum` avg per 1024-token chunk): `exact` `1,508.8 ms/chunk` (`wal
 ---
 
 ### Exp #69 — **KEEP** (`16-Warp Parallel MoeBuildPlan Top-8 (M<=16) + 4-Warp SIMD Prefix Scan & Parallel Bucket Pack (M>32) — 3 NEW RECORDS: B=16 Turbo 755.18 (+1.76%), B=16 Exact 614.43 (+1.34%), 4K Exact 3,871.86 (+0.31%, 43.91 TF)!`)
-- **Base Commit**: `0b82035` (Exp #66 KEEP on `/tmp/octoling-impl` `main`; pre-staged `301ee7a` from `@perf-impl-3`)
+- **Base Commit**: `0b82035` (Exp #66 KEEP; pre-staged `301ee7a`)
 - **Stage-1 Modular Screening (`quick:b1,b16`, `10.69s`)**: Tested alongside the `3.0 KiB` `{288,1,1}` 8-row `WoDecode` half (`inkling_dense.metal`). `B=16` jumped `+2.09% turbo` (`757.66`) / `+1.17% exact` (`613.41`), while `288-TG` `WoDecode` regressed `b1_turbo` `-0.94%` (`83.70 -> 82.91`, `2×` half-K `x_ptr` staging barriers + `2×` TG launches vs `144`-TG single-pass!). Per Carbon's `#313` modular gate, reverted the `WoDecode` `{288}` half cleanly (`inkling_dense.metal` + 1 line in `target_graph.cpp`) and Stage-2 gated ONLY the winning `MoeBuildPlan` half.
 - **Changes Kept (`src/engine/target_graph.cpp`, `shaders/safe/inkling_safe.metal`, `0` new PSOs -> `67/67`, `0` TGEM growth -> `26,640 B`, `0` dispatch/barrier count change)**:
   - Dispatched `MoeBuildPlan` with `{clamp(((M + 3) & ~3) * 32, 128, 512), 1, 1}` for `M <= 16` (`16` warps on `B=16` = 1 dedicated warp/token, `8` warps on `--dspark` `M=7,8`) and passed `num_sgs = max(tg_sz.x >> 5, 4)` via `uint3 tg_sz [[threads_per_threadgroup]]` to eliminate the serial 4-warp token loop in Step 0 (`from_logits` Top-8).
@@ -1792,7 +1792,7 @@ Profiled (`StageSum` avg per 1024-token chunk): `exact` `1,508.8 ms/chunk` (`wal
 ---
 
 ### Exp #70 — **DISCARD** (`4.5 KiB 7-TG/core MoeDecodeC2a + MoeDecodeC2b — Stage-1 Small B=1 Gain (+0.36%/+0.55%) Swamped by -2.32% --dspark Regression from 2x C2b Weight Reads on m_e>=3`)
-- **Base Commit**: `4252c7d` (Exp #71 KEEP on `/tmp/octoling-impl` `main`; pre-staged `fdafcb8` from `@perf-impl-3`)
+- **Base Commit**: `4252c7d` (Exp #71 KEEP; pre-staged `fdafcb8`)
 - **Changes Tested (`shaders/gemm/inkling_moe.metal` ONLY)**:
   - Shrunk `Ink5DecodeC2aTg` & `Ink5DecodeC2bTg` from `9,216 B -> 4,608 B` (`7` TGs/core = `28/32` warps/core), using direct `bfloat4` staging on `M == 1`, `2` half-K passes on `total_m == 2` `C2a` & `tgs.x == 144` `C2b`, and `m_base += 2u` (2 slots instead of 4 slots) on `total_m >= 3` `C2b`.
 - **Stage-1 Results (`quick:b1,dspark`, `19.55s`, `67/67` PSOs, `maxTGEM=26,640 B`, `0` NaNs, `replays=0`, `acc=70.0%`, `exact_m1`/`exact_m29`/`turbo_m29` `0 ULP` bit-identical)**:

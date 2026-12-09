@@ -79,15 +79,15 @@ All numbers are unprofiled steady-state throughput on a 128 GB M5 Max (40-core G
 
 | Workload | Profile | Initial build | v1 target | **Verified (current)** | Speed-up |
 |---|---|---:|---:|---:|---:|
-| `B=1` plain decode | `exact` | 34.76 tok/s | 62–72 | **67.42 tok/s** | 1.94× |
-| `B=1` plain decode | `turbo-safe` | 39.50 tok/s | 82–96 | **84.71 tok/s** | 2.14× |
-| `B=1 --dspark` (lossless) | `exact` | 13.05 tok/s | 90–110 | **103.03 tok/s** | 7.9× |
-| `B=1 --dspark` (lossless) | `turbo-safe` | 12.55 tok/s | 118–142 | **123.94 tok/s** | 9.9× |
-| `B=16` concurrent decode (aggregate) | `exact` | 44.63 tok/s | 380–460 | **592.15 tok/s** | 13.3× |
-| `B=16` concurrent decode (aggregate) | `turbo-safe` | 45.66 tok/s | 480–600 | **720.00 tok/s** | 15.8× |
-| 4K prefill (`S=4096, C=2048`) | `exact` | 760.80 tok/s | 3,400–4,300 | **3,809 tok/s** (43.2 TF) | 5.0× |
-| 4K prefill (`S=4096, C=2048`) | `turbo` standard | 733.85 tok/s | — | **3,827 tok/s** (43.4 TF) | 5.2× |
-| 4K prefill (`S=4096, C=2048`) | `turbo` + Arena 3 INT8 | 733.85 tok/s | 4,500–5,500 | **4,682 tok/s** (53.1 TF) | 6.4× |
+| `B=1` plain decode | `exact` | 34.76 tok/s | 62–72 | **67.84 tok/s** | 1.95× |
+| `B=1` plain decode | `turbo-safe` | 39.50 tok/s | 82–96 | **85.08 tok/s** | 2.15× |
+| `B=1 --dspark` (lossless) | `exact` | 13.05 tok/s | 90–110 | **105.64 tok/s** | 8.1× |
+| `B=1 --dspark` (lossless) | `turbo-safe` | 12.55 tok/s | 118–142 | **127.59 tok/s** | 10.2× |
+| `B=16` concurrent decode (aggregate) | `exact` | 44.63 tok/s | 380–460 | **640.54 tok/s** | 14.4× |
+| `B=16` concurrent decode (aggregate) | `turbo-safe` | 45.66 tok/s | 480–600 | **782.29 tok/s** | 17.1× |
+| 4K prefill (`S=4096, C=2048`) | `exact` | 760.80 tok/s | 3,400–4,300 | **3,926 tok/s** (44.5 TF) | 5.2× |
+| 4K prefill (`S=4096, C=2048`) | `turbo` standard | 733.85 tok/s | — | **3,906 tok/s** (44.3 TF) | 5.3× |
+| 4K prefill (`S=4096, C=2048`) | `turbo` + Arena 3 INT8 | 733.85 tok/s | 4,500–5,500 | **4,800 tok/s** (54.5 TF) | 6.5× |
 
 **Status:** every v1 target is met, and the "Verified (current)" column shows the published build. Phase 2 (Plan v2) tuning is in progress and aims for another +6–25% per workload toward the measured hardware ceilings: 541.8 GB/s DRAM, 71 TFLOPS FP16 NA, and 123 TOPS INT8 NA. See [`docs/plan_v2_targets.md`](docs/plan_v2_targets.md) for the v2 targets and stage budgets, and [`docs/tuning_log.md`](docs/tuning_log.md) for per-experiment results.
 
@@ -120,7 +120,7 @@ git clone https://github.com/lnsp/octoling.git
 cd octoling
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-ctest --test-dir build --output-on-failure     # 10 test binaries, incl. a live Metal 4.1 PSO compile
+ctest --test-dir build --output-on-failure     # 11 test binaries, incl. GGUF LoRA + live Metal 4.1 PSO compile
 ```
 
 The build produces `build/src/cli/octoling`, `build/src/cli/octoling_bench`, and `build/src/packer/ink5_pack`. Warnings are a CI failure: the tree builds with `0` C++23 and `0` MSL warnings.
@@ -271,7 +271,8 @@ octoling/
 │   ├── common/                     # Shared MSL math + pass-gate pointer tables
 │   ├── safe/                       # MTLMathModeSafe control-plane kernels
 │   ├── gemm/                       # Dense / MoE / DSpark NA GEMM kernels
-│   └── attention/                  # Flash prefill + decode attention
+│   ├── attention/                  # Flash prefill + decode attention
+│   └── lora/                       # Runtime GGUF LoRA Safe FP32 adapter kernels
 ├── tests/                          # CTest unit + live-Metal integration tests
 ├── ref/                            # PyTorch reference oracle, verify harness, golden fixtures
 ├── probes/                         # Metal 4 / metal-cpp capability probes
