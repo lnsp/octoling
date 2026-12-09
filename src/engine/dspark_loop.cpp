@@ -739,9 +739,9 @@ Result<DSparkBatchResult> DSparkDraftLoop::draft_batch(
                 enc.dispatch_threadgroups(grid, tg);
             }
         };
-        // Tap fusion + h_blk[0] = rms_norm(embed[anchor_tok]) + h_blk[1..7] = mask_embed
+        // Tap fusion + h_blk[0] = rms_norm(embed[anchor_tok]) + h_blk[1..7] = mask_embed (5-core parallel!)
         slot->argument_table.set_address(scratch_base_va, 5);
-        dispatch_opt(KernelId::DSparkTapFuse, {B, 1, 1}, {256, 1, 1});
+        dispatch_opt(KernelId::DSparkTapFuse, {B, 5u, 1u}, {256, 1, 1});
         enc.barrier(VisibilityOptions::Device);
 
         // 1 Batched 3-Layer Block-8 DFlare pass (layers 0 & 2 SWA 1024; layer 1 Global; 4x weight reuse!)
@@ -900,14 +900,14 @@ Result<DSparkBatchResult> DSparkDraftLoop::draft_batch(
                     .va_rnn_state = va_rnn_state,
                     .reserved_va = {va_blk8_base, 0u},
                 };
-                // +1: Full201kHead Mode 2 (fused state update + Rank-256 U_256 @ tanh(proj_c) + base_logits[step] -> softcap!)
+                // +1: Full201kHead Mode 2 (fused state update + Rank-256 U_256 @ tanh(proj_c) + base_logits[step] -> softcap + fused per-TG argmax!)
                 params_cpu[base_idx + 1u] = DSparkLayerParamsHost{
                     .batch_size = 1u,
                     .step_k = step,
                     .layer_idx = 0u,
                     .logits_stride = logits_stride,
                     .need_full_201k = 1u,
-                    .reserved = {2u, 0u, 0u},
+                    .reserved = {2u, 1u, 0u},
                     .va_kv_base = sequences[0].va_dspark_kv,
                     .va_rnn_state = va_rnn_state,
                     .reserved_va = {
@@ -915,14 +915,14 @@ Result<DSparkBatchResult> DSparkDraftLoop::draft_batch(
                         base_logits_va + uint64_t(step) * uint64_t(kDSparkFactoredVocabStride) * sizeof(float),
                     },
                 };
-                // +2: Subphase 2 (256-thread GPU argmax -> updates cur_tok[0] + picked_toks[step])
+                // +2: Subphase 2 (256-thread GPU argmax over 1,563 per-TG pairs -> updates cur_tok[0] + picked_toks[step])
                 params_cpu[base_idx + 2u] = DSparkLayerParamsHost{
                     .batch_size = 1u,
                     .step_k = step,
                     .layer_idx = 0u,
                     .logits_stride = logits_stride,
                     .need_full_201k = 1u,
-                    .reserved = {2u, 0u, 0u},
+                    .reserved = {2u, 1u, 0u},
                     .va_kv_base = sequences[0].va_dspark_kv,
                     .va_rnn_state = va_rnn_state,
                     .reserved_va = {va_blk8_base, 0u},
@@ -938,7 +938,7 @@ Result<DSparkBatchResult> DSparkDraftLoop::draft_batch(
                         .layer_idx = 0u,
                         .logits_stride = logits_stride,
                         .need_full_201k = need_full_201k ? 1u : 0u,
-                        .reserved = {sub, packed_tap_stride, packed_tap_offset},
+                        .reserved = {sub, 0u, 0u},
                         .va_kv_base = sequences[0].va_dspark_kv,
                         .va_rnn_state = va_rnn_state,
                         .reserved_va = {va_blk8_base, 0u},
@@ -1003,7 +1003,7 @@ Result<DSparkBatchResult> DSparkDraftLoop::draft_batch(
                 const GPUAddress va_a2 = scratch_base_va + (base_idx + 2u) * sizeof(DSparkLayerParamsHost);
 
                 slot->argument_table.set_address(va_m0, 5);
-                dispatch_opt(KernelId::DSparkMarkovRnnStep, {48u, 1u, 1u}, {256u, 1u, 1u});
+                dispatch_opt(KernelId::DSparkMarkovRnnStep, {32u, 1u, 1u}, {256u, 1u, 1u});
                 enc.barrier(VisibilityOptions::Device);
 
                 slot->argument_table.set_address(va_h2, 5);

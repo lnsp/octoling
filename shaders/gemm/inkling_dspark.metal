@@ -516,138 +516,147 @@ inline void dspark_tap_fuse_impl(
     device const bfloat*           target_taps,
     device void*                   draft_work,
     constant DSparkLayerParams&    params,
-    uint   tgid_x,
+    uint2  tgid,
+    uint2  tgs,
     ushort tid,
     ushort sgid,
     ushort lane,
     threadgroup float*             smem_red,  // [8]
     threadgroup float*             alpha_sh)  // [16] = [4][4] softmax weights
 {
-    const uint32_t seq = tgid_x;
+    const uint32_t seq = tgid.x;
     if (seq >= params.batch_size) {
         return;
     }
 
-    // 1. Compute row-wise FP32 softmax of fuse_weight [4, 4] rounded through BF16 (ref/inkling_ref.py:1133)
-    if (tid < 4u) {
-        device const bfloat* fw = ink5_as_cptr<bfloat>(gdesc.va_mtp_fuse_weight) + uint32_t(tid) * 4u;
-        float v0 = float(fw[0]), v1 = float(fw[1]), v2 = float(fw[2]), v3 = float(fw[3]);
-        float mx = max(max(v0, v1), max(v2, v3));
-        float e0 = ink5_exp(v0 - mx);
-        float e1 = ink5_exp(v1 - mx);
-        float e2 = ink5_exp(v2 - mx);
-        float e3 = ink5_exp(v3 - mx);
-        float inv_s = 1.0f / (e0 + e1 + e2 + e3);
-        alpha_sh[tid * 4u + 0u] = float(bfloat(e0 * inv_s));
-        alpha_sh[tid * 4u + 1u] = float(bfloat(e1 * inv_s));
-        alpha_sh[tid * 4u + 2u] = float(bfloat(e2 * inv_s));
-        alpha_sh[tid * 4u + 3u] = float(bfloat(e3 * inv_s));
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
+    const bool split_5 = (tgs.y == 5u);
     device uchar* work = dspark_seq_work_ptr(draft_work, seq);
-    device bfloat* ctx_feat_all = reinterpret_cast<device bfloat*>(work + kOffDSparkCtxFeat);
 
-    // Unified [4, M, 2304] BF16 tap layout (inkling_safe.metal:1917,2072 & ScratchpadLayout):
-    //   params.reserved[1] = optional tap token stride M (defaults to params.batch_size when 0)
-    //   params.reserved[2] = optional base token offset inside each tap plane (defaults to 0)
-    const uint64_t tap_stride = uint64_t((params.reserved[1] > 0u) ? params.reserved[1] : params.batch_size);
-    const uint64_t tap_tok    = uint64_t(params.reserved[2]) + uint64_t(seq);
-    device const bfloat* tap0 = target_taps + (0ull * tap_stride + tap_tok) * INK5_D_MODEL;
-    device const bfloat* tap1 = target_taps + (1ull * tap_stride + tap_tok) * INK5_D_MODEL;
-    device const bfloat* tap2 = target_taps + (2ull * tap_stride + tap_tok) * INK5_D_MODEL;
-    device const bfloat* tap3 = target_taps + (3ull * tap_stride + tap_tok) * INK5_D_MODEL;
-
-    // 2. Mix + RMSNorm each of the 4 DFlare streams (rows 0..2 -> layers 0..2, row 3 -> markov_head)
-    for (ushort r = 0u; r < 4u; ++r) {
-        const float a0 = alpha_sh[r * 4u + 0u];
-        const float a1 = alpha_sh[r * 4u + 1u];
-        const float a2 = alpha_sh[r * 4u + 2u];
-        const float a3 = alpha_sh[r * 4u + 3u];
-
-        // Pass A: sum of squares over 2304 dims (256 threads x 9 elements = 2304 exact!)
-        float vals[9];
-        float sum_sq = 0.0f;
-        #pragma unroll
-        for (ushort k = 0u; k < 9u; ++k) {
-            const uint32_t d = uint32_t(tid) + uint32_t(k) * 256u;
-            const float m = a0 * float(tap0[d]) + a1 * float(tap1[d]) +
-                            a2 * float(tap2[d]) + a3 * float(tap3[d]);
-            vals[k] = m;
-            sum_sq += m * m;
+    if (!split_5 || tgid.y < 4u) {
+        // 1. Compute row-wise FP32 softmax of fuse_weight [4, 4] rounded through BF16 (ref/inkling_ref.py:1133)
+        if (tid < 4u) {
+            device const bfloat* fw = ink5_as_cptr<bfloat>(gdesc.va_mtp_fuse_weight) + uint32_t(tid) * 4u;
+            float v0 = float(fw[0]), v1 = float(fw[1]), v2 = float(fw[2]), v3 = float(fw[3]);
+            float mx = max(max(v0, v1), max(v2, v3));
+            float e0 = ink5_exp(v0 - mx);
+            float e1 = ink5_exp(v1 - mx);
+            float e2 = ink5_exp(v2 - mx);
+            float e3 = ink5_exp(v3 - mx);
+            float inv_s = 1.0f / (e0 + e1 + e2 + e3);
+            alpha_sh[tid * 4u + 0u] = float(bfloat(e0 * inv_s));
+            alpha_sh[tid * 4u + 1u] = float(bfloat(e1 * inv_s));
+            alpha_sh[tid * 4u + 2u] = float(bfloat(e2 * inv_s));
+            alpha_sh[tid * 4u + 3u] = float(bfloat(e3 * inv_s));
         }
-        const float inv_rms = ink5_rmsnorm_inv_rms_tg(sum_sq, INK5_D_MODEL, INK5_RMS_NORM_EPS, smem_red, sgid, lane, 8u);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        device const bfloat* norm_w = (r < 3u)
-            ? ink5_as_cptr<bfloat>(gdesc.mtp_layers[r].va_dflare_norm)
-            : ink5_as_cptr<bfloat>(gdesc.va_mtp_markov_dflare_norm);
-        device bfloat* dst = ctx_feat_all + uint64_t(r) * INK5_D_MODEL;
+        device bfloat* ctx_feat_all = reinterpret_cast<device bfloat*>(work + kOffDSparkCtxFeat);
 
-        #pragma unroll
-        for (ushort k = 0u; k < 9u; ++k) {
-            const uint32_t d = uint32_t(tid) + uint32_t(k) * 256u;
-            dst[d] = bfloat(vals[k] * inv_rms * float(norm_w[d]));
-        }
-    }
+        // Unified [4, M, 2304] BF16 tap layout (inkling_safe.metal:1917,2072 & ScratchpadLayout):
+        //   params.reserved[1] = optional tap token stride M (defaults to params.batch_size when 0)
+        //   params.reserved[2] = optional base token offset inside each tap plane (defaults to 0)
+        const uint64_t tap_stride = uint64_t((params.reserved[1] > 0u) ? params.reserved[1] : params.batch_size);
+        const uint64_t tap_tok    = uint64_t(params.reserved[2]) + uint64_t(seq);
+        device const bfloat* tap0 = target_taps + (0ull * tap_stride + tap_tok) * INK5_D_MODEL;
+        device const bfloat* tap1 = target_taps + (1ull * tap_stride + tap_tok) * INK5_D_MODEL;
+        device const bfloat* tap2 = target_taps + (2ull * tap_stride + tap_tok) * INK5_D_MODEL;
+        device const bfloat* tap3 = target_taps + (3ull * tap_stride + tap_tok) * INK5_D_MODEL;
 
-    // 3. Initialize draft block embeddings:
-    //    - Block-8 mode (params.va_blk8_base != nullptr): exact ref/inkling_ref.py:1207-1211:
-    //        h_blk[0]    = bfloat(rms_norm(embed[anchor_tok], embed_norm, 1e-6))
-    //        h_blk[1..7] = mask_embed
-    //    - Legacy mode (params.va_blk8_base == nullptr, e.g. prefill_dspark_ctx_kv): untouched!
-    device const bfloat* mask_e = ink5_as_cptr<bfloat>(gdesc.va_mtp_mask_embed);
-    if (params.va_blk8_base != nullptr) {
-        device uchar*  blk8  = dspark_blk8_seq_ptr(params.va_blk8_base, seq);
-        device bfloat* h_blk = reinterpret_cast<device bfloat*>(blk8 + kDSparkBlk8HOff);
-        device const bfloat* embed_w = ink5_as_cptr<bfloat>(gdesc.va_embed);
-        device const bfloat* norm_w  = ink5_as_cptr<bfloat>(gdesc.va_embed_norm);
+        // 2. Mix + RMSNorm each of the 4 DFlare streams (rows 0..2 -> layers 0..2, row 3 -> markov_head)
+        const ushort r_begin = split_5 ? ushort(tgid.y) : 0u;
+        const ushort r_end   = split_5 ? ushort(tgid.y + 1u) : 4u;
+        for (ushort r = r_begin; r < r_end; ++r) {
+            const float a0 = alpha_sh[r * 4u + 0u];
+            const float a1 = alpha_sh[r * 4u + 1u];
+            const float a2 = alpha_sh[r * 4u + 2u];
+            const float a3 = alpha_sh[r * 4u + 3u];
 
-        if (embed_w != nullptr && norm_w != nullptr) {
-            device const DSparkSeqMetaBlock* meta = dspark_meta_ptr(draft_work);
-            const int32_t raw_id = (seq < 16u) ? meta->cur_tok[seq] : 0;
-            const uint32_t tid_clamped = (raw_id < 0)
-                ? 0u
-                : min(uint32_t(raw_id), uint32_t(INK5_VOCAB_SIZE - 1u));
-            device const bfloat* src_row = embed_w + uint64_t(tid_clamped) * uint64_t(INK5_D_MODEL);
-
+            // Pass A: sum of squares over 2304 dims (256 threads x 9 elements = 2304 exact!)
             float vals[9];
             float sum_sq = 0.0f;
             #pragma unroll
             for (ushort k = 0u; k < 9u; ++k) {
                 const uint32_t d = uint32_t(tid) + uint32_t(k) * 256u;
-                const float v = float(src_row[d]);
-                vals[k] = v;
-                sum_sq += v * v;
+                const float m = a0 * float(tap0[d]) + a1 * float(tap1[d]) +
+                                a2 * float(tap2[d]) + a3 * float(tap3[d]);
+                vals[k] = m;
+                sum_sq += m * m;
             }
             const float inv_rms = ink5_rmsnorm_inv_rms_tg(sum_sq, INK5_D_MODEL, INK5_RMS_NORM_EPS, smem_red, sgid, lane, 8u);
+
+            device const bfloat* norm_w = (r < 3u)
+                ? ink5_as_cptr<bfloat>(gdesc.mtp_layers[r].va_dflare_norm)
+                : ink5_as_cptr<bfloat>(gdesc.va_mtp_markov_dflare_norm);
+            device bfloat* dst = ctx_feat_all + uint64_t(r) * INK5_D_MODEL;
+
             #pragma unroll
             for (ushort k = 0u; k < 9u; ++k) {
                 const uint32_t d = uint32_t(tid) + uint32_t(k) * 256u;
-                h_blk[d] = bfloat(vals[k] * inv_rms * float(norm_w[d]));
+                dst[d] = bfloat(vals[k] * inv_rms * float(norm_w[d]));
+            }
+        }
+    }
+
+    if (!split_5 || tgid.y == 4u) {
+        // 3. Initialize draft block embeddings:
+        //    - Block-8 mode (params.va_blk8_base != nullptr): exact ref/inkling_ref.py:1207-1211:
+        //        h_blk[0]    = bfloat(rms_norm(embed[anchor_tok], embed_norm, 1e-6))
+        //        h_blk[1..7] = mask_embed
+        //    - Legacy mode (params.va_blk8_base == nullptr, e.g. prefill_dspark_ctx_kv): untouched!
+        device const bfloat* mask_e = ink5_as_cptr<bfloat>(gdesc.va_mtp_mask_embed);
+        if (params.va_blk8_base != nullptr) {
+            device uchar*  blk8  = dspark_blk8_seq_ptr(params.va_blk8_base, seq);
+            device bfloat* h_blk = reinterpret_cast<device bfloat*>(blk8 + kDSparkBlk8HOff);
+            device const bfloat* embed_w = ink5_as_cptr<bfloat>(gdesc.va_embed);
+            device const bfloat* norm_w  = ink5_as_cptr<bfloat>(gdesc.va_embed_norm);
+
+            if (embed_w != nullptr && norm_w != nullptr) {
+                device const DSparkSeqMetaBlock* meta = dspark_meta_ptr(draft_work);
+                const int32_t raw_id = (seq < 16u) ? meta->cur_tok[seq] : 0;
+                const uint32_t tid_clamped = (raw_id < 0)
+                    ? 0u
+                    : min(uint32_t(raw_id), uint32_t(INK5_VOCAB_SIZE - 1u));
+                device const bfloat* src_row = embed_w + uint64_t(tid_clamped) * uint64_t(INK5_D_MODEL);
+
+                float vals[9];
+                float sum_sq = 0.0f;
+                #pragma unroll
+                for (ushort k = 0u; k < 9u; ++k) {
+                    const uint32_t d = uint32_t(tid) + uint32_t(k) * 256u;
+                    const float v = float(src_row[d]);
+                    vals[k] = v;
+                    sum_sq += v * v;
+                }
+                const float inv_rms = ink5_rmsnorm_inv_rms_tg(sum_sq, INK5_D_MODEL, INK5_RMS_NORM_EPS, smem_red, sgid, lane, 8u);
+                #pragma unroll
+                for (ushort k = 0u; k < 9u; ++k) {
+                    const uint32_t d = uint32_t(tid) + uint32_t(k) * 256u;
+                    h_blk[d] = bfloat(vals[k] * inv_rms * float(norm_w[d]));
+                }
+            } else {
+                #pragma unroll
+                for (ushort k = 0u; k < 9u; ++k) {
+                    const uint32_t d = uint32_t(tid) + uint32_t(k) * 256u;
+                    h_blk[d] = mask_e[d];
+                }
+            }
+
+            #pragma unroll
+            for (ushort k = 0u; k < 9u; ++k) {
+                const uint32_t d = uint32_t(tid) + uint32_t(k) * 256u;
+                const bfloat mv = mask_e[d];
+                #pragma unroll
+                for (ushort m = 1u; m < INK5_MTP_BLOCK_SIZE; ++m) {
+                    h_blk[uint64_t(m) * INK5_D_MODEL + d] = mv;
+                }
             }
         } else {
+            device bfloat* h_dst = reinterpret_cast<device bfloat*>(work + kOffDSparkH);
             #pragma unroll
             for (ushort k = 0u; k < 9u; ++k) {
                 const uint32_t d = uint32_t(tid) + uint32_t(k) * 256u;
-                h_blk[d] = mask_e[d];
+                h_dst[d] = mask_e[d];
             }
-        }
-
-        #pragma unroll
-        for (ushort k = 0u; k < 9u; ++k) {
-            const uint32_t d = uint32_t(tid) + uint32_t(k) * 256u;
-            const bfloat mv = mask_e[d];
-            #pragma unroll
-            for (ushort m = 1u; m < INK5_MTP_BLOCK_SIZE; ++m) {
-                h_blk[uint64_t(m) * INK5_D_MODEL + d] = mv;
-            }
-        }
-    } else {
-        device bfloat* h_dst = reinterpret_cast<device bfloat*>(work + kOffDSparkH);
-        #pragma unroll
-        for (ushort k = 0u; k < 9u; ++k) {
-            const uint32_t d = uint32_t(tid) + uint32_t(k) * 256u;
-            h_dst[d] = mask_e[d];
         }
     }
 }
@@ -659,15 +668,16 @@ kernel void inkling_dspark_tap_fuse(
     device float*                  _logits     [[buffer(3)]],
     device const uint64_t*         _mask       [[buffer(4)]],
     constant DSparkLayerParams&    params      [[buffer(5)]],
-    uint   tgid_x [[threadgroup_position_in_grid]],
-    ushort tid    [[thread_index_in_threadgroup]],
-    ushort sgid   [[simdgroup_index_in_threadgroup]],
-    ushort lane   [[thread_index_in_simdgroup]])
+    uint2  tgid [[threadgroup_position_in_grid]],
+    uint2  tgs  [[threadgroups_per_grid]],
+    ushort tid  [[thread_index_in_threadgroup]],
+    ushort sgid [[simdgroup_index_in_threadgroup]],
+    ushort lane [[thread_index_in_simdgroup]])
 {
     (void)_logits; (void)_mask;
     threadgroup float smem_red[8];
     threadgroup float alpha_sh[16];
-    dspark_tap_fuse_impl(gdesc, target_taps, draft_work, params, tgid_x, tid, sgid, lane, smem_red, alpha_sh);
+    dspark_tap_fuse_impl(gdesc, target_taps, draft_work, params, tgid, tgs, tid, sgid, lane, smem_red, alpha_sh);
 }
 
 kernel void dspark_tap_fuse(
@@ -677,15 +687,16 @@ kernel void dspark_tap_fuse(
     device float*                  _logits     [[buffer(3)]],
     device const uint64_t*         _mask       [[buffer(4)]],
     constant DSparkLayerParams&    params      [[buffer(5)]],
-    uint   tgid_x [[threadgroup_position_in_grid]],
-    ushort tid    [[thread_index_in_threadgroup]],
-    ushort sgid   [[simdgroup_index_in_threadgroup]],
-    ushort lane   [[thread_index_in_simdgroup]])
+    uint2  tgid [[threadgroup_position_in_grid]],
+    uint2  tgs  [[threadgroups_per_grid]],
+    ushort tid  [[thread_index_in_threadgroup]],
+    ushort sgid [[simdgroup_index_in_threadgroup]],
+    ushort lane [[thread_index_in_simdgroup]])
 {
     (void)_logits; (void)_mask;
     threadgroup float smem_red[8];
     threadgroup float alpha_sh[16];
-    dspark_tap_fuse_impl(gdesc, target_taps, draft_work, params, tgid_x, tid, sgid, lane, smem_red, alpha_sh);
+    dspark_tap_fuse_impl(gdesc, target_taps, draft_work, params, tgid, tgs, tid, sgid, lane, smem_red, alpha_sh);
 }
 
 // =============================================================================
@@ -1766,7 +1777,19 @@ inline void dspark_markov_step_impl(
 
         float best_v = -INFINITY;
         uint32_t best_i = 0xFFFFFFFFu;
-        if ((params.logits_stride & 3u) == 0u) {
+        if (params.reserved[1] == 1u) {
+            // Fused Per-TG Argmax reduction over 1,563 (val, idx) pairs (7 iters vs 782 -> 112x less 1-core work, 0 ULP!)
+            const uint32_t n_blks = (V_limit + 127u) >> 7;
+            device const uint32_t* idx_row = reinterpret_cast<device const uint32_t*>(row + 2048u);
+            for (uint32_t i = uint32_t(tid); i < n_blks; i += 256u) {
+                const float    v   = row[i];
+                const uint32_t idx = idx_row[i];
+                if (idx < V_limit && ink5_better_val_idx(v, idx, best_v, best_i)) {
+                    best_v = v;
+                    best_i = idx;
+                }
+            }
+        } else if ((params.logits_stride & 3u) == 0u) {
             const uint32_t vec_limit = V_limit & ~3u;
             const uint32_t vec_cnt   = vec_limit >> 2;
             device const float4* row4 = reinterpret_cast<device const float4*>(row);
@@ -1887,7 +1910,7 @@ inline void dspark_markov_step_impl(
         return;
     }
 
-    const bool is_multicore = (tgs.x == 48u || tgs.x == 36u);
+    const bool is_multicore = (tgs.x == 48u || tgs.x == 36u || tgs.x == 32u);
     const uint32_t seq = is_multicore ? tgid.y : tgid.x;
     if (seq >= params.batch_size) {
         return;
@@ -1982,23 +2005,60 @@ inline void dspark_markov_step_impl(
             device const bfloat* rp_b = ink5_as_cptr<bfloat>(gdesc.va_mtp_markov_rnn_proj_b);
             const uint32_t k_vec4 = 5120u >> 2; // 1280
 
-            const uint32_t r0 = tgid.x * 16u + uint32_t(sgid) * 2u;
-            const uint32_t r1 = r0 + 1u;
-            device const bfloat4* w0 = rp_w4 + uint64_t(r0) * k_vec4;
-            device const bfloat4* w1 = rp_w4 + uint64_t(r1) * k_vec4;
-            float a0 = 0.0f, a1 = 0.0f;
-            for (ushort kb = 0u; kb < 40u; ++kb) {
-                const ushort kv = kb * 32u + lane;
-                const ushort xi = kv << 2;
-                const float4 xv = float4(rnn_in[xi], rnn_in[xi + 1u], rnn_in[xi + 2u], rnn_in[xi + 3u]);
-                a0 += dot(xv, ink5_bf16x4_to_float4(w0[kv]));
-                a1 += dot(xv, ink5_bf16x4_to_float4(w1[kv]));
-            }
-            a0 = ink5_simd_sum_f32(a0) + float(rp_b[r0]);
-            a1 = ink5_simd_sum_f32(a1) + float(rp_b[r1]);
-            if (lane == 0u) {
-                proj_dev[r0] = a0;
-                proj_dev[r1] = a1;
+            if (tgs.x == 32u) {
+                // 1-Wave {32, B, 1}: 32 TGs x 24 rows/TG (3 rows/warp) = 768 exact, dual-kb load-ahead (0 ULP!)
+                const uint32_t r0 = tgid.x * 24u + uint32_t(sgid) * 3u;
+                const uint32_t r1 = r0 + 1u;
+                const uint32_t r2 = r0 + 2u;
+                device const bfloat4* w0 = rp_w4 + uint64_t(r0) * k_vec4;
+                device const bfloat4* w1 = rp_w4 + uint64_t(r1) * k_vec4;
+                device const bfloat4* w2 = rp_w4 + uint64_t(r2) * k_vec4;
+                float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f;
+                for (ushort kb = 0u; kb < 40u; kb += 2u) {
+                    const ushort kv0 = kb * 32u + lane;
+                    const ushort kv1 = kv0 + 32u;
+                    const bfloat4 w0_0 = w0[kv0], w1_0 = w1[kv0], w2_0 = w2[kv0];
+                    const bfloat4 w0_1 = w0[kv1], w1_1 = w1[kv1], w2_1 = w2[kv1];
+
+                    const ushort xi0 = kv0 << 2;
+                    const float4 xv0 = float4(rnn_in[xi0], rnn_in[xi0 + 1u], rnn_in[xi0 + 2u], rnn_in[xi0 + 3u]);
+                    a0 += dot(xv0, ink5_bf16x4_to_float4(w0_0));
+                    a1 += dot(xv0, ink5_bf16x4_to_float4(w1_0));
+                    a2 += dot(xv0, ink5_bf16x4_to_float4(w2_0));
+
+                    const ushort xi1 = kv1 << 2;
+                    const float4 xv1 = float4(rnn_in[xi1], rnn_in[xi1 + 1u], rnn_in[xi1 + 2u], rnn_in[xi1 + 3u]);
+                    a0 += dot(xv1, ink5_bf16x4_to_float4(w0_1));
+                    a1 += dot(xv1, ink5_bf16x4_to_float4(w1_1));
+                    a2 += dot(xv1, ink5_bf16x4_to_float4(w2_1));
+                }
+                a0 = ink5_simd_sum_f32(a0) + float(rp_b[r0]);
+                a1 = ink5_simd_sum_f32(a1) + float(rp_b[r1]);
+                a2 = ink5_simd_sum_f32(a2) + float(rp_b[r2]);
+                if (lane == 0u) {
+                    proj_dev[r0] = a0;
+                    proj_dev[r1] = a1;
+                    proj_dev[r2] = a2;
+                }
+            } else {
+                const uint32_t r0 = tgid.x * 16u + uint32_t(sgid) * 2u;
+                const uint32_t r1 = r0 + 1u;
+                device const bfloat4* w0 = rp_w4 + uint64_t(r0) * k_vec4;
+                device const bfloat4* w1 = rp_w4 + uint64_t(r1) * k_vec4;
+                float a0 = 0.0f, a1 = 0.0f;
+                for (ushort kb = 0u; kb < 40u; ++kb) {
+                    const ushort kv = kb * 32u + lane;
+                    const ushort xi = kv << 2;
+                    const float4 xv = float4(rnn_in[xi], rnn_in[xi + 1u], rnn_in[xi + 2u], rnn_in[xi + 3u]);
+                    a0 += dot(xv, ink5_bf16x4_to_float4(w0[kv]));
+                    a1 += dot(xv, ink5_bf16x4_to_float4(w1[kv]));
+                }
+                a0 = ink5_simd_sum_f32(a0) + float(rp_b[r0]);
+                a1 = ink5_simd_sum_f32(a1) + float(rp_b[r1]);
+                if (lane == 0u) {
+                    proj_dev[r0] = a0;
+                    proj_dev[r1] = a1;
+                }
             }
             return;
         } else {
@@ -2653,10 +2713,18 @@ inline void dspark_full201k_head_impl(
         }
 
         device float* out_row = draft_logits + uint64_t(seq) * params.logits_stride;
+        const bool fused_argmax = (params.reserved[1] == 1u);
         if (vocab_base >= valid_limit) {
-            const uint32_t vid = vocab_base + uint32_t(tid);
-            if (vid < out_limit) {
-                out_row[vid] = -INFINITY;
+            if (fused_argmax) {
+                if (tid == 0u) {
+                    out_row[tgid.x] = -INFINITY;
+                    reinterpret_cast<device uint32_t*>(out_row + 2048u)[tgid.x] = 0xFFFFFFFFu;
+                }
+            } else {
+                const uint32_t vid = vocab_base + uint32_t(tid);
+                if (vid < out_limit) {
+                    out_row[vid] = -INFINITY;
+                }
             }
             return;
         }
@@ -2688,12 +2756,18 @@ inline void dspark_full201k_head_impl(
         device const float* base_row = static_cast<device const float*>(params.va_aux_buf);
         const uint32_t sg_row0 = vocab_base + uint32_t(sgid) * 32u;
 
+        float    sg_v = -INFINITY;
+        uint32_t sg_i = 0xFFFFFFFFu;
+
         for (ushort r_off = 0u; r_off < 32u; r_off += 4u) {
             const uint32_t r0 = sg_row0 + uint32_t(r_off);
             if (r0 >= out_limit) {
                 break;
             }
             if (r0 >= valid_limit) {
+                if (fused_argmax) {
+                    break;
+                }
                 if (lane == 0u) {
                     for (uint32_t j = 0u; j < 4u; ++j) {
                         if (r0 + j < out_limit) {
@@ -2723,7 +2797,19 @@ inline void dspark_full201k_head_impl(
             const float s2 = ink5_simd_sum_f32(acc2);
             const float s3 = ink5_simd_sum_f32(acc3);
 
-            if (lane == 0u) {
+            if (fused_argmax) {
+                if (lane < 4u) {
+                    const uint32_t vid = r0 + uint32_t(lane);
+                    if (vid < valid_limit && vid < out_limit) {
+                        const float my_s = (lane == 0u) ? s0 : ((lane == 1u) ? s1 : ((lane == 2u) ? s2 : s3));
+                        const float z = ink5_tanh_softcap(base_row[vid] + my_s, INK5_FINAL_LOGIT_SOFTCAP);
+                        if (ink5_better_val_idx(z, vid, sg_v, sg_i)) {
+                            sg_v = z;
+                            sg_i = vid;
+                        }
+                    }
+                }
+            } else if (lane == 0u) {
                 if (r0 + 4u <= valid_limit && r0 + 4u <= out_limit && ((params.logits_stride & 3u) == 0u)) {
                     const float4 b4 = *reinterpret_cast<device const float4*>(base_row + r0);
                     *reinterpret_cast<device float4*>(out_row + r0) = float4(
@@ -2743,6 +2829,38 @@ inline void dspark_full201k_head_impl(
                         }
                     }
                 }
+            }
+        }
+
+        if (fused_argmax) {
+            for (ushort delta = 2u; delta >= 1u; delta >>= 1u) {
+                const float    ov = simd_shuffle_xor(sg_v, delta);
+                const uint32_t oi = simd_shuffle_xor(sg_i, delta);
+                if (ink5_better_val_idx(ov, oi, sg_v, sg_i)) {
+                    sg_v = ov;
+                    sg_i = oi;
+                }
+            }
+            if (lane == 0u) {
+                tg.x_f32[256u + uint32_t(sgid)] = sg_v;
+                reinterpret_cast<threadgroup uint32_t*>(tg.x_f32 + 260u)[sgid] = sg_i;
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (tid == 0u) {
+                float    best_v = -INFINITY;
+                uint32_t best_i = 0xFFFFFFFFu;
+                threadgroup const uint32_t* s_idx = reinterpret_cast<threadgroup const uint32_t*>(tg.x_f32 + 260u);
+                #pragma unroll
+                for (uint32_t s = 0u; s < 4u; ++s) {
+                    const float    cv = tg.x_f32[256u + s];
+                    const uint32_t ci = s_idx[s];
+                    if (ink5_better_val_idx(cv, ci, best_v, best_i)) {
+                        best_v = cv;
+                        best_i = ci;
+                    }
+                }
+                out_row[tgid.x] = best_v;
+                reinterpret_cast<device uint32_t*>(out_row + 2048u)[tgid.x] = best_i;
             }
         }
         return;

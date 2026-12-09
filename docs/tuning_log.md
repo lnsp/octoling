@@ -1967,6 +1967,26 @@ Profiled (`StageSum` avg per 1024-token chunk): `exact` `1,508.8 ms/chunk` (`wal
   - **`4K Prefill (exact)`**: `3,907.40 ->` **`3,925.02 tok/s`** (`Stage-1 3,925.35`, peak **`3,926.44`** = **`44.53 TFLOPS`**, `+0.46%`; `AttnSwa 65.04 -> 62.59 ms` **`-2.45 ms/chunk`**, `RelPosSink 8.58 -> 8.45 ms`, `StageSum 531.55 -> 529.45 ms` first ever `< 530 ms`!) — **NEW RECORD!**
   - **`4K Prefill (turbo std)`**: `3,887.66 ->` **`3,904.24 tok/s`** (`peak 3,906.21` = **`44.30 TFLOPS`**, `+0.43%`, first ever `> 3,900`!; `AttnSwa -> 62.77 ms`, `StageSum -> 532.59 ms`) — **NEW RECORD!**
   - **`B=16 turbo`**: cool Stage-1 **`779.32 tok/s`** (peak **`780.92`**, `b16_exact` Stage-1 `637.94`, Stage-2 `633.54`) | **`B=1 exact`**: **`67.78`** | **`--dspark exact`**: **`104.13`**!
+  - **Baseline note**: `exp79_p1_full` throttled mid-run (`b16_turbo` min `687.69`, `prefill_turbo` min `3,542.59`), so it was NOT saved as the baseline; the next clean full run (`exp80_p2_full`) carries #79's gains.
+
+---
+
+### Exp #80 — **KEEP (Part 2 only)** (`Fused Per-TG Argmax in DSparkFull201kHead + 1-Wave {32,1,1} Markov Subphase 0 + 5-Core DSparkTapFuse`; Dropped 8 KiB Dense NA Epilogue)
+- **Base Commit**: `9447fff`
+- **Kept (Commit 2 `9783513`: `shaders/gemm/inkling_dspark.metal` + `src/engine/dspark_loop.cpp`)**:
+  - `DSparkFull201kHead` Mode 2 with `params.reserved[1] == 1u`: 4-lane parallel `ink5_tanh_softcap` + per-TG `(val, idx)` argmax (`1,563` pairs instead of `200,058` logits); Markov Subphase 2 reduces `1,563` pairs (`782 -> 7` single-TG iterations). Non-factored Subphase 2 keeps `reserved[1] = 0`.
+  - 1-wave `{32, 1, 1}` Markov Subphase 0 (`3` rows/warp, `kb += 2u` upfront loads, strict `kb` then `kb+1` order; `tgs.x == 48u` path intact).
+  - 5-core `{B, 5, 1}` `DSparkTapFuse` (`tgs.y == 1u` fallback intact).
+- **Dropped (Commit 1 `58f36bc`: `shaders/gemm/inkling_dense.metal`)**: `8.0 KiB` `Ink5DenseBf16OutTg` + scoped INT8-g64 prefetch. Combined Stage-1 (`exp80_s1`) regressed `b16_turbo 778.29 -> 729.19` (**`-6.3%`**), `prefill_exact 3,925 -> 3,895.65` (`-0.75%`), `prefill_turbo 3,904 -> 3,871.89` (`-0.83%`), `arena3 4,800 -> 4,743.37` (`-1.2%`); removing Commit 1 restored all of them (`exp80_p2_s1`: `b16_turbo 782.29`, `prefill_exact 3,925.09`, `prefill_turbo 3,904.73`).
+- **Correctness Gate (Stage-2 `full`, `exp80_p2_full`)**: **PASS**
+  - Full build `0` warnings, `11/11` CTest PASS, `72/72` PSOs, `maxTGEM 26,640 B`, `344.77 MiB`.
+  - **ALL 7/7 replays `0.000000 ULP` bit-identical** (same hashes as #77/#79); `M=128` Arena 3 `v47_cos 0.980063`, `kl_last 3.45e-6`; Tier-1 bit-exact (`exact 0.997005`, `turbo-safe 0.996759`, `greedy 1.0000`); lossless `--dspark` (`replays=0`, `acc=70.0%`).
+- **Performance**:
+  - **`--dspark turbo`**: `126.05 ->` **`126.57`** full (`+0.41%`) / **`127.05`** cool Stage-1 (`+0.79%`); **`draft GPU 32.8 -> 30.7 ms` (`-6.4%`)**, wall `385.8 -> 385.1 ms`.
+  - **`--dspark exact`**: `104.05 -> 104.26` (`+0.20%`; combined Stage-1 peak `104.51`).
+  - Untouched paths (in noise): `b16_exact 640.10`, `b16_turbo 774.05` (cool Stage-1 `782.29`), `prefill_exact 3,926.30` (`44.53 TF`), `prefill_turbo 3,905.46`, `arena3 4,769.08` (max `4,785.14`), `b1 67.59 / 84.53`.
+  - Saved `exp80_p2_full` as the new baseline.
+
 
 
 
